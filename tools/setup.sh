@@ -27,7 +27,16 @@ find web backend -type d -exec chmod 755 {} +
 find web backend -type f -exec chmod 644 {} +
 docker compose up -d --build --wait
 docker compose exec -T -u root db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot "$MYSQL_DATABASE"' < backend/migrations/001.sql
-docker compose exec -T -u root db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot "$MYSQL_DATABASE"' < backend/migrations/002.sql
+if ! docker compose exec -T -u root db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -N -uroot "$MYSQL_DATABASE" -e "SELECT version FROM schema_migrations WHERE version=2"' | grep -q '^2
+# The runtime account has DML only; migrations use the distinct local root operator.
+docker compose exec -T -u root db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot' <<'SQL'
+REVOKE ALL PRIVILEGES ON sismoalert.* FROM 'sismoapp'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON sismoalert.* TO 'sismoapp'@'%';
+SQL
+curl --fail --silent --show-error --cacert .local/tls/ca.crt https://localhost:8443/api/v1/public/state
+; then
+  docker compose exec -T -u root db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot "$MYSQL_DATABASE"' < backend/migrations/002.sql
+fi
 # The runtime account has DML only; migrations use the distinct local root operator.
 docker compose exec -T -u root db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot' <<'SQL'
 REVOKE ALL PRIVILEGES ON sismoalert.* FROM 'sismoapp'@'%';
