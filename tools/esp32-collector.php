@@ -99,11 +99,12 @@ while (true) {
                 'z'=>numberValue($s, 'az', -16, 16),
             ];
             $link = ($s['enlace'] ?? false) === true;
+            $sampleAgeMs = max(0, (int)($s['antiguedadMs'] ?? 0));
             $sensorOk = ($s['sensorOK'] ?? false) === true;
             $validAxes = $axes['x'] !== null && $axes['y'] !== null && $axes['z'] !== null;
             $valid = $link && $sensorOk && $validAxes;
             $loc = locationSnapshot($s);
-            if ($sequenceKey !== $lastSequenceKey) {
+            if ($sequenceKey !== $lastSequenceKey && $link && $sampleAgeMs <= 2500) {
                 $summary = [
                     'nodeId'=>$nodeId,
                     'nodeBootId'=>$boot,
@@ -113,7 +114,7 @@ while (true) {
                     // V3 exposes emitter uptime, not receiver uptime. Zero means gateway uptime unavailable.
                     'receivedAtGatewayUptimeMs'=>0,
                     'emitterUptimeMs'=>max(0, (int)($s['tiempoEmisorMs'] ?? 0)),
-                    'ageAtObservationMs'=>max(0, (int)($s['antiguedadMs'] ?? 0)),
+                    'ageAtObservationMs'=>0,
                     'valid'=>$valid,
                     'accelerationG'=>$valid ? $axes : null,
                     'detectionState'=>(string)($s['estado'] ?? 'DESCONOCIDO'),
@@ -153,7 +154,6 @@ while (true) {
                     'freshness'=>'UNKNOWN',
                     'locationSnapshot'=>$loc,
                     'profileId'=>null,
-                    'ack'=>((int)($s['confirmado'] ?? 0) >= $eventNumber),
                     'timeSource'=>'UNSYNCED',
                     'utc'=>null,
                 ];
