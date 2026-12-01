@@ -12,7 +12,7 @@ Esta modalidad sirve el mismo panel y la misma API PHP desde Apache + MariaDB in
 
 1. Descarga/clona este repositorio dentro de `C:\\xampp\\htdocs\\DashboardSismoAlert`. No cambies la estructura de carpetas.
 2. Abre el panel de XAMPP e inicia **Apache** y **MySQL**.
-3. Entra a [phpMyAdmin](http://localhost/phpmyadmin), selecciona **Importar** y carga `xampp/install.sql`. Esto crea la base `sismoalert` y todas las tablas.
+3. Entra a [phpMyAdmin](http://localhost/phpmyadmin), selecciona **Importar** y carga `xampp/install.sql`. Esto crea la base `sismoalert`, las tablas y los índices optimizados. Si ya tenías una instalación anterior, importa una sola vez `backend/migrations/002.sql` para añadir los índices nuevos.
 4. Copia `backend/config/xampp.example.php` como `backend/config/xampp.local.php`. Por defecto usa el usuario `root` sin contraseña, que es la configuración inicial habitual de XAMPP. Si tu MariaDB tiene contraseña, actualiza `MYSQL_PASSWORD`. Para un equipo compartido, crea un usuario MariaDB exclusivo y limita su acceso a localhost; no uses root.
 5. Abre [http://localhost/DashboardSismoAlert/](http://localhost/DashboardSismoAlert/).
 
@@ -60,7 +60,7 @@ La integración conserva el panel HTTP que ya sirve el receptor en `http://192.1
    Mantén esa ventana abierta. Consulta `http://localhost/DashboardSismoAlert/`, inicia sesión y abre el panel. Al llegar la primera muestra nueva, el estado y la gráfica mostrarán telemetría REAL y los eventos confirmados se guardarán en MySQL.
 6. Si reinicias el PC o quieres iniciar el recolector automáticamente, configura posteriormente una tarea de Windows que ejecute ese mismo comando al iniciar sesión.
 
-El recolector consulta el endpoint V3 cada 250 ms, pero solo inserta una fila por secuencia nueva; los reintentos de la misma secuencia son idempotentes. La edad de la última muestra se calcula desde la hora de ingesta del servidor y caduca a los 2,5 s. El campo `receivedAtGatewayUptimeMs` queda en cero porque este firmware no expone el uptime del receptor; `emitterUptimeMs` conserva el reloj monotónico real del emisor. No se inventa una fecha UTC de medición.
+El recolector consulta el endpoint V3 cada 250 ms, pero solo inserta una fila por secuencia nueva. La ingestión de telemetría de alta frecuencia no genera una fila de auditoría por muestra; se conserva auditoría para eventos y acciones administrativas, evitando que la tabla de auditoría crezca cuatro registros por segundo; los reintentos de la misma secuencia son idempotentes. La edad de la última muestra se calcula desde la hora de ingesta del servidor y caduca a los 2,5 s. El campo `receivedAtGatewayUptimeMs` queda en cero porque este firmware no expone el uptime del receptor; `emitterUptimeMs` conserva el reloj monotónico real del emisor. No se inventa una fecha UTC de medición.
 
 El firmware V3 entrega el contador del último evento, no un flujo completo de todos los eventos históricos. Por eso, si el PC/recolector permanece apagado durante varias transiciones, el historial de MySQL puede quedar incompleto; el CSV y anillo local del receptor se conservan como evidencia complementaria. La ingestión no confirma el funcionamiento físico del buzzer: ese comportamiento sigue siendo autónomo en el ESP32.
 
