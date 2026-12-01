@@ -62,14 +62,16 @@ function handleInternal(string $path,string $method): never {
                     noExtra($axes,['x','y','z']);
                     foreach(['x','y','z'] as $a) if(!isset($axes[$a])||(!is_float($axes[$a])&&!is_int($axes[$a]))||!is_finite((float)$axes[$a])||abs($axes[$a])>16) fail(400,'INVALID_MEASUREMENT','Ejes fuera de rango (g).');
                 } elseif(($e['accelerationG']??null)!==null) fail(400,'INVALID_MEASUREMENT','Ejes inválidos deben ser null.');
-                foreach(['link','sensorOK','referenceReady','noAck'] as $field) if(!is_bool($e[$field]??null)) fail(400,'INVALID_MEASUREMENT','Indicador '.$field.' inválido.');
-                if(!in_array($e['detectionState']??null,['NORMAL','ALERTA','REFERENCIA','ERROR_SENSOR','SIN_ENLACE'],true)) fail(400,'INVALID_MEASUREMENT','Estado de detección inválido.');
-                foreach(['emitterUptimeMs','ageAtObservationMs','eventNumber','confirmedEventNumber'] as $field) integer($e[$field]??null);
-                if(!is_numeric($e['changeG']??null)||!is_finite((float)$e['changeG'])||(float)$e['changeG']<0||(float)$e['changeG']>8) fail(400,'INVALID_MEASUREMENT','Cambio de aceleración inválido.');
-                $gyro=$e['gyroscopeDps']??null;
-                if(!is_array($gyro)||array_is_list($gyro)) fail(400,'INVALID_MEASUREMENT','Giroscopio inválido.');
-                noExtra($gyro,['x','y','z']);
-                foreach(['x','y','z'] as $axis) if($gyro[$axis]!==null&&(!is_numeric($gyro[$axis])||!is_finite((float)$gyro[$axis])||abs((float)$gyro[$axis])>251)) fail(400,'INVALID_MEASUREMENT','Giroscopio fuera de rango.');
+                foreach(['link','sensorOK','referenceReady','noAck'] as $field) if(array_key_exists($field,$e)&&!is_bool($e[$field])) fail(400,'INVALID_MEASUREMENT','Indicador '.$field.' inválido.');
+                if(isset($e['detectionState'])&&!in_array($e['detectionState'],['NORMAL','ALERTA','REFERENCIA','ERROR_SENSOR','SIN_ENLACE'],true)) fail(400,'INVALID_MEASUREMENT','Estado de detección inválido.');
+                foreach(['emitterUptimeMs','ageAtObservationMs','eventNumber','confirmedEventNumber'] as $field) if(array_key_exists($field,$e)) integer($e[$field]);
+                if(array_key_exists('changeG',$e)&&(!is_numeric($e['changeG'])||!is_finite((float)$e['changeG'])||(float)$e['changeG']<0||(float)$e['changeG']>8)) fail(400,'INVALID_MEASUREMENT','Cambio de aceleración inválido.');
+                if(array_key_exists('gyroscopeDps',$e)) {
+                    $gyro=$e['gyroscopeDps'];
+                    if(!is_array($gyro)||array_is_list($gyro)) fail(400,'INVALID_MEASUREMENT','Giroscopio inválido.');
+                    noExtra($gyro,['x','y','z']);
+                    foreach(['x','y','z'] as $axis) if(!array_key_exists($axis,$gyro)||($gyro[$axis]!==null&&(!is_numeric($gyro[$axis])||!is_finite((float)$gyro[$axis])||abs((float)$gyro[$axis])>251))) fail(400,'INVALID_MEASUREMENT','Giroscopio fuera de rango.');
+                }
                 $rssi=$e['rssiDbm']??null;
                 if($rssi!==null&&(!is_int($rssi)||$rssi < -127||$rssi>0)) fail(400,'INVALID_MEASUREMENT','RSSI inválido.');
                 validateLocation($e['locationSnapshot']??null);
