@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS events (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY
  FOREIGN KEY(gateway_id) REFERENCES gateways(id), FOREIGN KEY(node_id) REFERENCES nodes(id));
 CREATE TABLE IF NOT EXISTS telemetry_summaries (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, node_id BIGINT UNSIGNED NOT NULL,
  node_boot_id VARCHAR(64) NOT NULL, sequence BIGINT UNSIGNED NOT NULL, payload JSON NOT NULL, content_hash CHAR(64) NOT NULL,
- ingested_at DATETIME(3) NOT NULL DEFAULT (UTC_TIMESTAMP(3)), UNIQUE(node_id,node_boot_id,sequence),
+ ingested_at DATETIME(3) NOT NULL DEFAULT (UTC_TIMESTAMP(3)), UNIQUE(node_id,node_boot_id,sequence), INDEX idx_telemetry_ingested_at(ingested_at,id),
  FOREIGN KEY(node_id) REFERENCES nodes(id));
 CREATE TABLE IF NOT EXISTS config_versions (sector_id VARCHAR(64) NOT NULL, version INT UNSIGNED NOT NULL, payload JSON NOT NULL,
  actor_id BIGINT UNSIGNED NOT NULL, created_at DATETIME(3) NOT NULL DEFAULT (UTC_TIMESTAMP(3)),
