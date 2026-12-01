@@ -80,6 +80,7 @@ $started = hrtime(true);
 $lastError = '';
 echo "SismoAlert ESP32 V3 collector activo. Fuente: {$stateUrl}\n";
 echo "Destino: {$ingestBase} · intervalo nominal: {$periodMs} ms\n";
+echo "Gateway: {$gatewayId} · nodo: {$nodeId} · origen: REAL\n";
 echo "Ctrl+C para detener. La alarma del ESP32 no depende de este proceso.\n";
 
 while (true) {
