@@ -30,7 +30,7 @@ Todas las mutaciones humanas requieren Origin; salvo login, también cookie vál
 
 Roles: USUARIO y ADMINISTRADOR. Un administrador solo gestiona cuentas cuyo alcance completo está dentro del suyo; tampoco puede asignar sectores adicionales. Configuración es un aviso informativo, no parámetros de calibración ni una orden de evacuación.
 
-CSV neutraliza fórmulas en texto y conserva negativos numéricos; incluye origen, simulacro, bootId, secuencia, tiempo, coordenadas/unidades, perfil y advertencia de cobertura parcial. JSON conserva snapshot y calidad de tiempo. La página siguiente se solicita con nextCursor; CSV lo devuelve en X-Next-Cursor. Filtros type/from/to se aplican también a exportaciones. Las fechas consultan ingested_at (UTC del servidor), no el instante físico del movimiento. Si un cursor desapareció por retención, cursorDiscontinuity=true. No se promete registro completo del sensor.
+CSV neutraliza fórmulas en texto y conserva negativos numéricos; incluye origen, simulacro, bootId, secuencia, tiempo, coordenadas/unidades, perfil y advertencia de cobertura parcial. JSON conserva snapshot y calidad de tiempo. La página siguiente se solicita con nextCursor; CSV lo devuelve en X-Next-Cursor. Filtros type/from/to se aplican también a exportaciones. Las fechas from/to son días UTC inclusivos y consultan ingested_at (UTC del servidor), no el instante físico del movimiento. Si un cursor desapareció por retención, cursorDiscontinuity=true. No se promete registro completo del sensor.
 
 ## Identidad de dispositivo
 
