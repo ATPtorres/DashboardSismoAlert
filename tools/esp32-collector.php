@@ -151,7 +151,7 @@ while (true) {
                     'drill'=>false,
                     // The V3 endpoint does not expose the event's own timestamp.
                     'receivedAtGatewayUptimeMs'=>0,
-                    'freshness'=>'UNKNOWN',
+                    'freshness'=>'CURRENT',
                     'locationSnapshot'=>$loc,
                     'profileId'=>null,
                     'timeSource'=>'UNSYNCED',
