@@ -8,7 +8,7 @@ Panel local de vibraciones en español, sin dependencias de red en el navegador.
 
 Implementados y probados: frontend adaptable, estados independientes y caducidad, demostración explícita, sesiones HTTPS, cuentas/sectores/revocación, protección concurrente del último administrador, configuración versionada, auditoría, historial/exportación, ingesta transaccional e idempotente, copias/restauración de prueba y empaquetado de recursos estáticos.
 
-**No es todavía la entrega física completa.** No se recibieron sketches, contrato binario, respuestas reales de `/api/estado`, geometrías OSM ni inventario de placa/particiones. La aplicación real comienza sin nodos ni lecturas; el adaptador antiguo falla de forma explícita. No se implementó firmware ficticio ni se acreditan pruebas de sensor/radio/actuadores. El servidor de desarrollo aloja temporalmente el frontend; no se afirma que ya se sirva desde un ESP32. Véase [notas de integración](docs/integration-notes.md).
+**Integración de hardware V3:** el adaptador de esta rama está preparado para el firmware externo SismoAlert Integral V3. El usuario confirma que el emisor, el receptor y la comunicación ESP-NOW ya fueron validados físicamente. El repositorio no copia ni modifica esos sketches: un recolector PHP en el PC consulta `http://192.168.4.1/api/estado`, registra secuencias reales en MySQL y alimenta el dashboard autenticado. El panel web que ya sirve el receptor permanece independiente. La ejecución real todavía requiere aprovisionar el token local, configurar XAMPP y mantener el recolector activo. Véase [guía XAMPP + ESP32](xampp/README.md) y [notas de integración](docs/integration-notes.md).
 
 ## Inicio local
 
@@ -38,7 +38,7 @@ Desactivada por defecto. Para habilitarla exclusivamente en desarrollo:
 docker compose -f compose.yaml -f deploy/demo.yaml up -d
 ```
 
-En XAMPP la plantilla habilita la opción «Simulación» de forma local. Selecciona un escenario desde el menú lateral; los datos y eventos están etiquetados, acotados y solo en memoria del navegador. No se ingieren automáticamente en MySQL ni se envían comandos al hardware. Al detener la simulación se descartan gráfica y avisos. Para deshabilitarla, cambia `DEMO_ENABLED` a `false` en `backend/config/xampp.local.php`. Para deshabilitar:
+En XAMPP la plantilla deja la opción «Simulación» desactivada por defecto; puede habilitarse manualmente solo para pruebas locales. Selecciona un escenario desde el menú lateral; los datos y eventos están etiquetados, acotados y solo en memoria del navegador. No se ingieren automáticamente en MySQL ni se envían comandos al hardware. Al detener la simulación se descartan gráfica y avisos. Para deshabilitarla, cambia `DEMO_ENABLED` a `false` en `backend/config/xampp.local.php`. Para deshabilitar:
 
 ```sh
 docker compose up -d
@@ -65,7 +65,7 @@ Resultados y límites: [reporte de pruebas](docs/test-report.md). Los 30 minutos
 - `deploy/`: TLS, Compose de pruebas/demo y operación del equipo de apoyo.
 - `tests/`: pruebas de dominio, HTTP/roles/MySQL y navegador.
 - `tools/`: instalación, construcción y empaquetado.
-- `firmware/`: requisitos de integración; sin sketches suministrados.
+- `firmware/`: requisitos de integración; los sketches V3 se mantienen en el proyecto de firmware del usuario.
 - `docs/specification.md`: especificación original entregada por el usuario.
 
 [Contrato API](docs/api-v1.md) · [Instalación y TLS](deploy/local-server.md) · [Copias y restauración](deploy/backup-restore.md) · [Plan de pruebas físicas](docs/test-plan.md)
