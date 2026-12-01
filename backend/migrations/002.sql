@@ -4,3 +4,5 @@ ALTER TABLE events ADD INDEX idx_events_gateway_origin_id (gateway_id, origin, i
 ALTER TABLE events ADD INDEX idx_events_ingested_at (ingested_at, id);
 ALTER TABLE audit_logs ADD INDEX idx_audit_created_at (created_at, id);
 ALTER TABLE login_attempts ADD INDEX idx_login_attempts_expires (expires_at);
+
+INSERT IGNORE INTO schema_migrations(version) VALUES (2);
