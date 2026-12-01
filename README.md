@@ -6,7 +6,7 @@ Panel local de vibraciones en español, sin dependencias de red en el navegador.
 
 ## Estado de la entrega
 
-Implementados y probados: frontend adaptable, estados independientes y caducidad, demostración explícita, sesiones HTTPS, cuentas/sectores/revocación, protección concurrente del último administrador, configuración versionada, auditoría, historial/exportación, ingesta transaccional e idempotente, copias/restauración de prueba y empaquetado de recursos estáticos.
+Implementados y probados: frontend adaptable, estados independientes y caducidad, demostración explícita, sesiones HTTPS, cuentas/sectores/revocación, protección concurrente del último administrador, configuración versionada, auditoría, historial con filtros por tipo/fecha y exportación CSV/JSON, gráficas de escala adaptativa, ingesta transaccional e idempotente, índices de retención y auditoría de bajo volumen, copias/restauración de prueba y empaquetado de recursos estáticos.
 
 **Integración de hardware V3:** el adaptador de esta rama está preparado para el firmware externo SismoAlert Integral V3. El usuario confirma que el emisor, el receptor y la comunicación ESP-NOW ya fueron validados físicamente. El repositorio no copia ni modifica esos sketches: un recolector PHP en el PC consulta `http://192.168.4.1/api/estado`, registra secuencias reales en MySQL y alimenta el dashboard autenticado. El panel web que ya sirve el receptor permanece independiente. La ejecución real todavía requiere aprovisionar el token local, configurar XAMPP y mantener el recolector activo. Véase [guía XAMPP + ESP32](xampp/README.md) y [notas de integración](docs/integration-notes.md).
 
