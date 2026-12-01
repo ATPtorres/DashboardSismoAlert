@@ -82,7 +82,8 @@ function handleInternal(string $path,string $method): never {
                 $acks[]=['nodeId'=>$node,'nodeBootId'=>$boot,'sequence'=>$seq];
             }
         }
-        audit(null,$gw['sector_id'],$isEvent?'INGEST_EVENTS':'INGEST_SUMMARIES',$gw['id']); return $acks;
+        if($isEvent) audit(null,$gw['sector_id'],'INGEST_EVENTS',$gw['id']);
+        return $acks;
     });
     reply(['committed'=>true,'acknowledgements'=>$ack,'ackType'=>'MYSQL_COMMIT']);
 }
