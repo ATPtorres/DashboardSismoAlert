@@ -44,10 +44,10 @@ const poller=new Poller(async signal=>demo?demo.snapshot():request(user?'/api/v1
 function render(){
   const now=performance.now(),state=deriveState(snapshot,receivedAt,now,receiver),n=state.node;
   if(!state.axes&&!paused)timeline.gap(now);timeline.trim(paused?pauseAt:now);
-  text('#receiver-label',demo?'Receptor simulado':receiver?'Receptor disponible':'Receptor no integrado / no disponible');
-  text('#last-update',snapshot?lastError||'Lectura local · sin garantía de tiempo real':'Sin recepción confirmada');
+  text('#receiver-label',demo?'Receptor simulado':receiver?'Receptor ESP32 disponible':snapshot?.services?.database==='AVAILABLE'?'Esperando primera lectura del ESP32':'Servicio local no disponible');
+  text('#last-update',snapshot?.nodes?.length?lastError||'Lectura real recibida · vigencia supervisada':lastError||'Esperando el primer paquete del ESP32');
   text('#origin-badge',demo?'SIMULACIÓN ACTIVA':n?'REAL':'REAL · SIN DATOS');$('#origin-badge').classList.toggle('simulated',!!demo);
-  text('#data-service',demo?'Simulación aislada · datos sintéticos no guardados en MySQL':snapshot?.services?.database==='AVAILABLE'?'Servicio de datos disponible · API y MySQL locales · receptor físico pendiente':`Servicio de datos no disponible${lastError?' · '+lastError:''}. Funciones protegidas suspendidas.`);
+  text('#data-service',demo?'Simulación aislada · datos sintéticos no guardados en MySQL':snapshot?.services?.database==='AVAILABLE'?(n?'Telemetría REAL del ESP32 V3 · API y MySQL locales':'MySQL disponible · esperando primera lectura del ESP32'):`Servicio de datos no disponible${lastError?' · '+lastError:''}. Funciones protegidas suspendidas.`);
   text('#detection-value',labels[state.detection]);$('#detection-value').classList.toggle('danger-text',state.detection==='ANOMALIA');
   text('#detection-description',state.detection==='NORMAL'?'Bajo el criterio configurado; no significa seguridad.':state.sensor==='ERROR_SENSOR'?'Detección suspendida por falla del sensor.':state.link==='SIN_ENLACE'?'Lecturas vencidas. Estado actual desconocido.':n?'La decisión corresponde al emisor.':'Aún no hay una lectura válida.');
   text('#detection-origin',`Origen: ${demo?'SIMULADO':'REAL'}${n?.drill?' · SIMULACRO':''}`);text('#link-value',labels[state.link]);text('#sensor-value',labels[state.sensor]);
