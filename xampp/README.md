@@ -37,6 +37,33 @@ try {
 
 Cambia `admin` por el nombre que quieras. La contraseña no se escribe en el historial ni se muestra al escribirla. El bootstrap solo funciona si la tabla de usuarios está vacía.
 
+## Conectar SismoAlert Integral V3 (ESP32)
+
+La integración conserva el panel HTTP que ya sirve el receptor en `http://192.168.4.1/`. El PC consulta `/api/estado` y reenvía las muestras reales a esta API local; el firmware y el enlace ESP-NOW no se modifican.
+
+1. Conecta el PC a la Wi-Fi `SismoAlert_Offline` del receptor (canal 6). El panel local del ESP32 seguirá disponible en `http://192.168.4.1/`.
+2. Asegúrate de que `backend/config/xampp.local.php` tenga `'DEMO_ENABLED' => 'false'`.
+3. Abre PowerShell en la raíz del repositorio y aprovisiona el gateway y el nodo:
+   ```powershell
+   .\tools\provision-esp32.ps1
+   ```
+   El script registra un gateway REAL `esp32-receptor-v3`, sector `S01`, nodo `1`, y genera un token aleatorio. Copia la línea `DEVICE_TOKEN` que muestra.
+4. Pega ese token en `backend/config/xampp.local.php`:
+   ```php
+   'DEVICE_TOKEN' => 'PEGA_AQUI_EL_TOKEN_GENERADO',
+   ```
+   No compartas ese archivo ni subas el token a GitHub. Comprueba también `ESP32_STATE_URL` y `COLLECTOR_INGEST_URL`; los valores de plantilla sirven para la ruta XAMPP indicada en esta guía.
+5. Inicia el recolector en otra ventana de PowerShell:
+   ```powershell
+   C:\\xampp\\php\\php.exe .\\tools\\esp32-collector.php
+   ```
+   Mantén esa ventana abierta. Consulta `http://localhost/DashboardSismoAlert/`, inicia sesión y abre el panel. Al llegar la primera muestra nueva, el estado y la gráfica mostrarán telemetría REAL y los eventos confirmados se guardarán en MySQL.
+6. Si reinicias el PC o quieres iniciar el recolector automáticamente, configura posteriormente una tarea de Windows que ejecute ese mismo comando al iniciar sesión.
+
+El recolector consulta el endpoint V3 cada 250 ms, pero solo inserta una fila por secuencia nueva; los reintentos de la misma secuencia son idempotentes. La edad de la última muestra se calcula desde la hora de ingesta del servidor y caduca a los 2,5 s. El campo `receivedAtGatewayUptimeMs` queda en cero porque este firmware no expone el uptime del receptor; `emitterUptimeMs` conserva el reloj monotónico real del emisor. No se inventa una fecha UTC de medición.
+
+El firmware V3 entrega el contador del último evento, no un flujo completo de todos los eventos históricos. Por eso, si el PC/recolector permanece apagado durante varias transiciones, el historial de MySQL puede quedar incompleto; el CSV y anillo local del receptor se conservan como evidencia complementaria. La ingestión no confirma el funcionamiento físico del buzzer: ese comportamiento sigue siendo autónomo en el ESP32.
+
 ## Simulación del dashboard
 
 La plantilla `xampp.example.php` habilita el modo **Simulación** para pruebas locales. Tras iniciar sesión o abrir el panel, espera a que cargue el estado y selecciona **Simulación** en el menú lateral. Permite probar reposo, anomalía, falla de sensor, pérdida de enlace, calibración, perfil no válido y espera de datos. Son valores sintéticos generados en el navegador: no proceden del MPU6050/ESP32, no activan LEDs ni buzzer, no se envían al backend y no se guardan en MySQL. Para ocultar la opción, cambia `DEMO_ENABLED` a `false` en `xampp.local.php`.
