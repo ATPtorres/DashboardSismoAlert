@@ -27,6 +27,7 @@ find web backend -type d -exec chmod 755 {} +
 find web backend -type f -exec chmod 644 {} +
 docker compose up -d --build --wait
 docker compose exec -T -u root db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot "$MYSQL_DATABASE"' < backend/migrations/001.sql
+docker compose exec -T -u root db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot "$MYSQL_DATABASE"' < backend/migrations/002.sql
 # The runtime account has DML only; migrations use the distinct local root operator.
 docker compose exec -T -u root db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot' <<'SQL'
 REVOKE ALL PRIVILEGES ON sismoalert.* FROM 'sismoapp'@'%';
