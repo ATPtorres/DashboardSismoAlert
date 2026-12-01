@@ -86,11 +86,54 @@ function cookie(string $value,int $expires): void {
 function noExtra(array $data,array $keys): void { if(array_diff(array_keys($data),$keys)) fail(400,'UNKNOWN_FIELD','Campo no permitido.'); }
 function canonical(mixed $v): mixed { if(!is_array($v)) return $v; if(!array_is_list($v)) ksort($v); return array_map('canonical',$v); }
 function contentHash(array $v): string { return hash('sha256',json_encode(canonical($v),JSON_THROW_ON_ERROR|JSON_PRESERVE_ZERO_FRACTION)); }
-function publicState(): array {
+
+function publicState(?array $authorizedSectors=null): array {
     $available=false; try { query('SELECT 1'); $available=true; } catch(Throwable) {}
-    return ['schemaVersion'=>1,'dataOrigin'=>'REAL','gateway'=>null,'nodes'=>[], 'receiverConnection'=>'NO_DISPONIBLE',
-        'message'=>'Receptor físico pendiente de integración. Esperando datos.',
+    $nodes=[]; $events=[]; $gateway=null;
+    if($available && is_array($authorizedSectors) && count($authorizedSectors)>0) {
+        $marks=implode(',',array_fill(0,count($authorizedSectors),'?'));
+        $sql="SELECT n.public_id,g.id AS gateway_id,ts.node_boot_id,ts.sequence,ts.payload,ts.ingested_at,
+              GREATEST(0,TIMESTAMPDIFF(MICROSECOND,ts.ingested_at,UTC_TIMESTAMP(3))/1000) AS age_ms
+              FROM nodes n JOIN gateways g ON g.id=n.gateway_id
+              JOIN telemetry_summaries ts ON ts.id=(SELECT t2.id FROM telemetry_summaries t2 WHERE t2.node_id=n.id ORDER BY t2.id DESC LIMIT 1)
+              WHERE g.active=1 AND g.origin='REAL' AND g.sector_id IN ($marks)
+              ORDER BY ts.id DESC LIMIT 20";
+        foreach(query($sql,array_values($authorizedSectors))->fetchAll() as $r) {
+            $p=json_decode($r['payload'],true);
+            if(!is_array($p)) continue;
+            $age=max(0,(int)$r['age_ms']);
+            $link=$age<2500 && ($p['link']??false)===true;
+            $sensorOk=($p['sensorOK']??false)===true;
+            $raw=(string)($p['detectionState']??'DESCONOCIDO');
+            $detection=match($raw) {'NORMAL'=>'NORMAL','ALERTA'=>'ANOMALIA','REFERENCIA'=>'CALIBRANDO','ERROR_SENSOR'=>'NO_DISPONIBLE',default=>'NO_DISPONIBLE'};
+            if(!$link) $detection='NO_DISPONIBLE';
+            $location=$p['locationSnapshot']??null;
+            $axes=($p['valid']??false)===true && $link ? ($p['accelerationG']??null) : null;
+            $nodes[]=[
+                'id'=>(string)$r['public_id'],'bootId'=>(string)$r['node_boot_id'],'sequence'=>(int)$r['sequence'],
+                'lastRxAgeMs'=>$age,'staleAfterMs'=>2500,'linkState'=>$link?'VIGENTE':'SIN_ENLACE',
+                'sensorState'=>$sensorOk?'OK':($raw==='ERROR_SENSOR'?'ERROR_SENSOR':'DESCONOCIDO'),
+                'detectionState'=>$detection,
+                'measurement'=>['valid'=>is_array($axes),'accelerationG'=>is_array($axes)?$axes:null,
+                    'gyroscopeDps'=>$p['gyroscopeDps']??null,'changeG'=>$p['changeG']??null,'rssiDbm'=>$p['rssiDbm']??null],
+                'calibration'=>['status'=>($p['referenceReady']??false)?'PROVISIONAL_REFERENCE':'PENDING','profileId'=>null],
+                'location'=>is_array($location)?$location:null,'drill'=>(bool)($p['drill']??false),
+                'diagnostics'=>['eventNumber'=>$p['eventNumber']??0,'confirmedEventNumber'=>$p['confirmedEventNumber']??0,'noAck'=>$p['noAck']??false],
+            ];
+            if($gateway===null) $gateway=['id'=>(string)$r['gateway_id'],'bootId'=>(string)$r['gateway_id']];
+        }
+        $eventRows=query("SELECT e.payload FROM events e JOIN gateways g ON g.id=e.gateway_id
+            WHERE g.active=1 AND g.origin='REAL' AND g.sector_id IN ($marks)
+            ORDER BY e.id DESC LIMIT 100",array_values($authorizedSectors))->fetchAll();
+        foreach($eventRows as $row) { $event=json_decode($row['payload'],true); if(is_array($event)) $events[]=$event; }
+    }
+    return [
+        'schemaVersion'=>1,'dataOrigin'=>'REAL','gateway'=>$gateway,'nodes'=>$nodes,
+        'receiverConnection'=>$nodes?'DISPONIBLE':'NO_DISPONIBLE',
+        'message'=>$nodes?'Telemetría REAL recibida desde SismoAlert Integral V3.':'Esperando la primera telemetría del receptor ESP32.',
         'services'=>['identityApi'=>$available?'AVAILABLE':'UNAVAILABLE','database'=>$available?'AVAILABLE':'UNAVAILABLE'],
-        'capabilities'=>['configWrite'=>false,'windowMetrics'=>false,'eventHistory'=>$available],
-        'notices'=>[], 'demoEnabled'=>in_array(appSetting('DEMO_ENABLED','false'),[true,'true',1,'1'],true)];
+        'capabilities'=>['configWrite'=>false,'windowMetrics'=>false,'eventHistory'=>$available,'telemetryIngestion'=>true],
+        'events'=>$events,'notices'=>[],
+        'demoEnabled'=>in_array(appSetting('DEMO_ENABLED','false'),[true,'true',1,'1'],true)
+    ];
 }
