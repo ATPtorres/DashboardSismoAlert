@@ -1,40 +1,54 @@
-# Integración: evidencia y pendientes
+# Integración: SismoAlert Integral V3 + XAMPP
 
-## Inventario recibido
+## Firmware externo inspeccionado
 
-Repositorio inicialmente vacío, sin commits, firmware ni recursos web anteriores. Se recibió únicamente la especificación 1.1. No se consultó el informe externo para deducir contratos ausentes.
+Se inspeccionaron los dos ZIP/RAR suministrados por el usuario. No se copiaron sketches, claves ni credenciales al repositorio.
 
-Implementación de software local: PHP/MySQL en contenedores y frontend estático. `GET /api/v1/public/state` en este servidor ofrece una proyección vacía, con disponibilidad del servicio y `receiverConnection: NO_DISPONIBLE`. El estado privado conserva esa ausencia; el historial ingestable no se transforma en una lectura vigente. La ingesta de eventos/resúmenes no prueba recepción física ni genera actuaciones.
+- Emisor: `SismoAlert_Integral_V3_Emisor.ino`, MPU6050 por I²C (SDA 21/SCL 22), referencia de 40 muestras, detector NORMAL/ALERTA/ERROR_SENSOR y telemetría nominal cada 250 ms.
+- Receptor: `SismoAlert_Integral_V3_Receptor.ino`, SoftAP `SismoAlert_Offline`, canal 6, `192.168.4.1`, servidor HTTP local, historial circular y ACK de eventos.
+- Protocolo: V3, estructura `Paquete` de 104 bytes; ESP-NOW cifrado, un nodo (ID 1).
+- Endpoint consultado por el adaptador: `GET http://192.168.4.1/api/estado`.
+- Campos usados: `origen`, `hayDatos`, `estado`, `enlace`, `sensorOK`, `referenciaLista`, `nodo`, `arranque`, `secuencia`, `tiempoEmisorMs`, `antiguedadMs`, `rssi`, `cambio`, `ax/ay/az`, `gx/gy/gz`, `evento`, `confirmado`, `sinAck`, `latitud/longitud`.
+- Las coordenadas son configuradas en firmware, no GPS. El adaptador las marca `physicalInstallationVerified=false`.
 
-La versión 1 usa un enum de dos roles por cuenta en `users`, en lugar de tablas de roles múltiples: evita permisos ambiguos y conserva el alcance por sector en `user_sector_access`. Máximo inicial 500 cuentas, 50 sectores por cuenta. S01 es una referencia sin instalación verificada, no un piso ni un despliegue real.
+El usuario confirma que ambos ESP32 ya fueron validados físicamente. El adaptador no cambia sketches, claves ESP-NOW, canal, temporización de alarma, LEDs ni buzzer.
 
-## Material que falta para conectar hardware
+## Arquitectura de integración implementada en esta rama
 
-1. Sketches emisor/receptor, bibliotecas/versiones y recursos embebidos actuales.
-2. Modelo de placa, flash, tabla de particiones, heap/PSRAM y procedimiento de carga.
-3. JSON anonimizado de `/api/estado` en reposo, anomalía, calibración, sensor ausente y pérdida del enlace.
-4. Contrato binario V3: tamaños, bootIds, secuencias, rollover, eventos y ACK. No derivar IDs del reloj del navegador.
-5. Credenciales de dispositivo aprovisionadas localmente, sin colocarlas en el repositorio.
-6. Extracto vectorial con licencia/procedencia y área; hoy la interfaz muestra ausencia de geometrías.
+```text
+MPU6050 -> ESP32 emisor --ESP-NOW V3--> ESP32 receptor
+                                         | panel local HTTP (permanece)
+                                         | GET /api/estado
+                                         v
+                              PC conectado al SoftAP
+                              tools/esp32-collector.php
+                                         |
+                                         v
+                              Apache/PHP XAMPP
+                              /internal/v1/ingest/*
+                                         |
+                                         v
+                              MariaDB/MySQL
+                                         |
+                                         v
+                              Dashboard /api/v1/state
+```
 
-Hasta inspeccionarlos, `legacyAdapter` lanza un error y `/api/estado` responde 501 sin datos. No actualizamos Arduino-ESP32 ni asumimos que 3.3.12 corresponde al firmware actual. Capacidades V4 y comandos están apagados; no hay botones de buzzer, reinicio o calibración.
+El proceso PHP CLI consulta el JSON V3 cada 250 ms. Solo envía una fila por secuencia nueva, más el último evento identificado por `arranque:evento`. Las escrituras se realizan con el token aleatorio de gateway y las transacciones existentes; el dashboard no recibe el token. La API proyecta las lecturas más recientes únicamente a usuarios autenticados con acceso al sector. La vista pública sigue sin exponer coordenadas ni diagnóstico.
 
-## Objetivo del receptor (pendiente de implementar y medir)
+La edad de la lectura se calcula con `ingested_at` del servidor y el enlace caduca a los 2500 ms. El colector no reingiere la misma secuencia cuando el receptor declara que el último paquete ya está vencido. `receivedAtGatewayUptimeMs` vale cero: V3 no expone uptime del receptor. `emitterUptimeMs` conserva el reloj monotónico real del emisor; no se fabrica UTC de medición.
 
-Mantener SoftAP canal 6, alarma autónoma y callback ESP-NOW mínimo. Servir recursos de `dist/` o `dist/embedded_assets.h` sin Node/PHP. Encabezados correctos para gzip, CSP y no-store para APIs. Conservar PROGMEM si es viable; no cambiar particiones ni LittleFS sin inventario. Comprobar al menos 20 % de margen de partición en la placa real.
+## Límites conocidos
 
-Implementar un router de pasarela de rutas explícitas, nunca un proxy de URL libre: rutas humanas de `docs/api-v1.md`, métodos exactos, cuerpos ≤64 KiB, respuestas/páginas acotadas, timeout definido tras medir TLS y un máximo de trabajos de red que no bloquee actuadores. Las credenciales de dispositivo no otorgan roles humanos. Las rutas privadas locales requieren autorización por petición con la sesión humana y el sector.
+1. El endpoint V3 expone el contador del último evento, no un cursor completo del historial. Si el colector permanece detenido durante varias transiciones, no se garantiza recuperar todos los eventos perdidos. El historial/CSV local del receptor permanece como fuente complementaria.
+2. El recolector necesita que el PC esté conectado al SoftAP y que Apache/MySQL estén activos. Si XAMPP o el PC se apagan, la detección y los actuadores ESP32 continúan autónomos; la persistencia se reanuda al volver.
+3. La integración no convierte el ACK de MySQL en ACK ESP-NOW ni prueba la actuación del buzzer.
+4. Las lecturas de giroscopio, RSSI, cambio, contadores y ubicación quedan preservadas en el payload de telemetría; la vista inicial utiliza aceleración y estado de detección. RMS/peak y ventanas V4 siguen no disponibles.
+5. El frontend de este repositorio se sirve desde Apache/XAMPP. El panel local existente del receptor permanece independiente; esta rama no flashea recursos web al ESP32.
+6. El acceso XAMPP por HTTP se limita a localhost. El PC consulta el ESP32 por su SoftAP; no se expone el backend PHP a la LAN.
 
-`/internal/v1/authorize` permite por ahora solo `state` y `diagnostics`, con dispositivo y sesión válidos, sector coincidente y administrador para diagnóstico. Devuelve `cacheable:false`; no es un token reutilizable, no autoriza hardware. Añadir comandos exige diseño e implementación posteriores de expiración, idempotencia y ACK aplicado.
+## Aprovisionamiento local
 
-El ESP32 debe devolver resumen público directamente aunque el PC esté apagado. El resumen del servidor de desarrollo no sustituye esa ruta física. Ocultar la API antigua que filtre diagnóstico privado hasta implementar una proyección/autorización apropiada.
+El token se genera con `tools/provision-esp32.ps1`, se guarda como hash en la tabla `gateways` y se copia manualmente en `backend/config/xampp.local.php`. Nunca se añade al repositorio. Gateway predeterminado: `esp32-receptor-v3`; nodo: `1`; sector inicial: `S01`; origen: `REAL`.
 
-HTTPS navegador–ESP32 y ESP32–API con identidad correcta, CA local y reloj válido offline son requisitos pendientes en la placa. Actualmente se verifica HTTPS navegador–servidor local de desarrollo. Si el dispositivo no sostiene la carga, documentar y acordar la alternativa de servir el mismo frontend desde el equipo de apoyo: no confundirla con el origen ESP32 solicitado.
-
-## Semántica de la interfaz
-
-Consulta cada 500 ms, una petición vigente por instancia, timeout 2 s tras conexión y 8 s inicial; retroceso hasta 5 s más variación. Son parámetros de desarrollo para medir, no promesas de latencia ni tasas de adquisición. Vencimiento procede de `staleAfterMs`; 3 s aparece solo en fixtures simulados. Cambiar de origen descarta respuestas tardías del modo anterior.
-
-NORMAL requiere enlace vigente, sensor OK, ejes finitos, lectura válida y referencia provisional/validada. Un hueco o reinicio corta la gráfica. Eventos anteriores permanecen en la cola tras fallas; cerrar no modifica la detección ni controla actuadores. Históricos y eventos recibidos justo al reconectar no disparan un aviso vigente sin prueba adicional.
-
-Máximo 240 puntos/60 s, 100 eventos visibles, 1000 identidades recordadas. Rotación de memoria no acredita historial completo. La posición es configurada, no GPS; (0,0) es válido. Sin extracto no se dibujan calles ni cobertura ficticia.
+La plantilla XAMPP deja `DEMO_ENABLED=false`. Una configuración local preexistente debe actualizarse explícitamente; el modo de simulación nunca debe confundirse con la telemetría real.

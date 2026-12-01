@@ -59,14 +59,14 @@ try {
         }); cookie('',time()-3600); reply(['ok'=>true,'sessionRevoked'=>true]);
     }
     if($path==='/api/v1/state' && $method==='GET') {
-        $state=publicState(); $state['authorizedSectors']=$u['sectors'];
+        $state=publicState($u['sectors']); $state['authorizedSectors']=$u['sectors'];
         foreach($u['sectors'] as $s) {
             $row=query('SELECT payload FROM config_versions WHERE sector_id=? ORDER BY version DESC LIMIT 1',[$s])->fetch();
             if($row) $state['notices'][]=['sectorId'=>$s,'text'=>json_decode($row['payload'],true)['notice']];
         }
         reply($state);
     }
-    if($path==='/api/v1/info' && $method==='GET') reply(['apiVersion'=>1,'receiverIntegrated'=>false,'firmwareVersion'=>null,'capabilities'=>['hardwareCommands'=>false,'windowMetrics'=>false,'legacyAdapter'=>false],'limits'=>['eventPage'=>50,'batch'=>20,'bodyBytes'=>65536,'chartPoints'=>240],'sectors'=>$u['sectors']]);
+    if($path==='/api/v1/info' && $method==='GET') reply(['apiVersion'=>1,'receiverIntegrated'=>true,'firmwareVersion'=>'SismoAlert Integral V3','capabilities'=>['hardwareCommands'=>false,'windowMetrics'=>false,'legacyAdapter'=>false,'telemetryIngestion'=>true,'espNowV3'=>true],'limits'=>['eventPage'=>50,'batch'=>20,'bodyBytes'=>65536,'chartPoints'=>240],'sectors'=>$u['sectors']]);
     if($path==='/api/v1/users' && $method==='GET') {
         $rows=query('SELECT id,username,role,active FROM users ORDER BY id LIMIT 501')->fetchAll();
         $rows=array_values(array_filter(array_map(function($r){$r['id']=(string)$r['id'];$r['active']=(bool)$r['active'];$r['sectors']=scopes($r['id']);return $r;},$rows),fn($r)=>count($r['sectors'])>0&&!array_diff($r['sectors'],$u['sectors'])));

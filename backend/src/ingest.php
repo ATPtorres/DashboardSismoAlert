@@ -1,12 +1,21 @@
 <?php
 declare(strict_types=1);
+function validateLocation(mixed $loc): void {
+    if($loc===null) return;
+    if(!is_array($loc)||array_is_list($loc)) fail(400,'INVALID_LOCATION','Ubicación inválida.');
+    noExtra($loc,['latitude','longitude','source','physicalInstallationVerified']);
+    foreach(['latitude'=>90,'longitude'=>180] as $key=>$max) if(!isset($loc[$key])||!is_numeric($loc[$key])||!is_finite((float)$loc[$key])||abs((float)$loc[$key])>$max) fail(400,'INVALID_LOCATION','Coordenadas inválidas.');
+    textField($loc['source']??null);
+    if(!is_bool($loc['physicalInstallationVerified']??null)) fail(400,'INVALID_LOCATION','Verificación de ubicación requerida.');
+}
 function handleInternal(string $path,string $method): never {
     if($method!=='POST') fail(404,'NOT_FOUND','Ruta no disponible.');
-    $token=$_SERVER['HTTP_AUTHORIZATION']??(array_change_key_case(getallheaders())['authorization']??'');
+    $headers=function_exists('getallheaders')?array_change_key_case(getallheaders()):[];
+    $token=$_SERVER['HTTP_AUTHORIZATION']??($headers['authorization']??'');
     if(!preg_match('/^Bearer ([a-f0-9]{64})$/D',$token,$m)) fail(401,'DEVICE_REQUIRED','Identidad de dispositivo requerida.');
     $gw=query('SELECT * FROM gateways WHERE token_hash=? AND active=1',[hash('sha256',$m[1])])->fetch();
     if(!$gw) fail(403,'DEVICE_FORBIDDEN','Dispositivo no autorizado.');
-    if($gw['origin']==='SIMULATED' && getenv('DEMO_ENABLED')!=='true') fail(403,'DEMO_DISABLED','La ingesta simulada está desactivada.');
+    if($gw['origin']==='SIMULATED' && !in_array(appSetting('DEMO_ENABLED','false'),[true,'true',1,'1'],true)) fail(403,'DEMO_DISABLED','La ingesta simulada está desactivada.');
     $b=body();
     if($path==='/internal/v1/authorize') {
         noExtra($b,['session','operation','sectorId']);
@@ -38,30 +47,38 @@ function handleInternal(string $path,string $method): never {
                 if(!in_array($e['freshness']??null,['CURRENT','HISTORICAL','UNKNOWN'],true)) fail(400,'INVALID_FRESHNESS','Vigencia inválida.');
                 if(($e['timeSource']??null)!=='UNSYNCED'||($e['utc']??null)!==null) fail(400,'TIME_NOT_SUPPORTED','Contrato inicial: tiempo monotónico sin UTC de medición.');
                 if(($e['profileId']??null)!==null) identifier($e['profileId']);
-                $loc=$e['locationSnapshot']??null;
-                if($loc!==null) {
-                    if(!is_array($loc)) fail(400,'INVALID_LOCATION','Ubicación inválida.');
-                    noExtra($loc,['latitude','longitude','source','physicalInstallationVerified']);
-                    foreach(['latitude'=>90,'longitude'=>180] as $key=>$max) if(!isset($loc[$key])||!is_numeric($loc[$key])||!is_finite((float)$loc[$key])||abs((float)$loc[$key])>$max) fail(400,'INVALID_LOCATION','Coordenadas inválidas.');
-                    textField($loc['source']??null); if(!is_bool($loc['physicalInstallationVerified']??null)) fail(400,'INVALID_LOCATION','Verificación de ubicación requerida.');
-                }
+                if(isset($e['ack'])&&!is_bool($e['ack'])) fail(400,'INVALID_ACK','Confirmación inválida.');
+                validateLocation($e['locationSnapshot']??null);
                 $hash=contentHash($e);
                 query('INSERT INTO events(gateway_id,node_id,node_boot_id,event_id,sequence,type,origin,drill,payload,content_hash) VALUES (?,?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE id=LAST_INSERT_ID(id)',[$gw['id'],$nodeRow['id'],$boot,$eventId,$seq,$e['type'],$e['origin'],(int)$e['drill'],json_encode($e,JSON_THROW_ON_ERROR),$hash]);
                 $row=query('SELECT id,content_hash FROM events WHERE gateway_id=? AND node_id=? AND node_boot_id=? AND event_id=?',[$gw['id'],$nodeRow['id'],$boot,$eventId])->fetch();
                 if(!hash_equals($row['content_hash'],$hash)) fail(409,'IDENTITY_CONFLICT','Identidad repetida con contenido diferente.');
                 $acks[]=['id'=>$eventId,'nodeId'=>$node,'nodeBootId'=>$boot,'storageId'=>(string)$row['id']];
             } else {
-                noExtra($e,['nodeId','nodeBootId','sequence','origin','drill','receivedAtGatewayUptimeMs','accelerationG','valid']);
+                noExtra($e,['nodeId','nodeBootId','sequence','origin','drill','receivedAtGatewayUptimeMs','valid','accelerationG','emitterUptimeMs','ageAtObservationMs','detectionState','link','sensorOK','referenceReady','changeG','gyroscopeDps','rssiDbm','eventNumber','confirmedEventNumber','noAck','locationSnapshot']);
                 if(!is_bool($e['valid']??null)) fail(400,'INVALID_MEASUREMENT','Validez requerida.');
                 if($e['valid']) {
-                    $axes=$e['accelerationG']??null; if(!is_array($axes)) fail(400,'INVALID_MEASUREMENT','Ejes requeridos.');
+                    $axes=$e['accelerationG']??null; if(!is_array($axes)||array_is_list($axes)) fail(400,'INVALID_MEASUREMENT','Ejes requeridos.');
                     noExtra($axes,['x','y','z']);
                     foreach(['x','y','z'] as $a) if(!isset($axes[$a])||(!is_float($axes[$a])&&!is_int($axes[$a]))||!is_finite((float)$axes[$a])||abs($axes[$a])>16) fail(400,'INVALID_MEASUREMENT','Ejes fuera de rango (g).');
                 } elseif(($e['accelerationG']??null)!==null) fail(400,'INVALID_MEASUREMENT','Ejes inválidos deben ser null.');
+                foreach(['link','sensorOK','referenceReady','noAck'] as $field) if(array_key_exists($field,$e)&&!is_bool($e[$field])) fail(400,'INVALID_MEASUREMENT','Indicador '.$field.' inválido.');
+                if(isset($e['detectionState'])&&!in_array($e['detectionState'],['NORMAL','ALERTA','REFERENCIA','ERROR_SENSOR','SIN_ENLACE'],true)) fail(400,'INVALID_MEASUREMENT','Estado de detección inválido.');
+                foreach(['emitterUptimeMs','ageAtObservationMs','eventNumber','confirmedEventNumber'] as $field) if(array_key_exists($field,$e)) integer($e[$field]);
+                if(array_key_exists('changeG',$e)&&(!is_numeric($e['changeG'])||!is_finite((float)$e['changeG'])||(float)$e['changeG']<0||(float)$e['changeG']>8)) fail(400,'INVALID_MEASUREMENT','Cambio de aceleración inválido.');
+                if(array_key_exists('gyroscopeDps',$e)) {
+                    $gyro=$e['gyroscopeDps'];
+                    if(!is_array($gyro)||array_is_list($gyro)) fail(400,'INVALID_MEASUREMENT','Giroscopio inválido.');
+                    noExtra($gyro,['x','y','z']);
+                    foreach(['x','y','z'] as $axis) if(!array_key_exists($axis,$gyro)||($gyro[$axis]!==null&&(!is_numeric($gyro[$axis])||!is_finite((float)$gyro[$axis])||abs((float)$gyro[$axis])>251))) fail(400,'INVALID_MEASUREMENT','Giroscopio fuera de rango.');
+                }
+                $rssi=$e['rssiDbm']??null;
+                if($rssi!==null&&(!is_int($rssi)||$rssi < -127||$rssi>0)) fail(400,'INVALID_MEASUREMENT','RSSI inválido.');
+                validateLocation($e['locationSnapshot']??null);
                 $hash=contentHash($e);
-                query('INSERT INTO telemetry_summaries(node_id,node_boot_id,sequence,payload,content_hash) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE id=LAST_INSERT_ID(id)',[$nodeRow['id'],$boot,$seq,json_encode($e),$hash]);
+                query('INSERT INTO telemetry_summaries(node_id,node_boot_id,sequence,payload,content_hash) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE id=LAST_INSERT_ID(id)',[$nodeRow['id'],$boot,$seq,json_encode($e,JSON_THROW_ON_ERROR),$hash]);
                 $row=query('SELECT content_hash FROM telemetry_summaries WHERE node_id=? AND node_boot_id=? AND sequence=?',[$nodeRow['id'],$boot,$seq])->fetch();
-                if(!hash_equals($row['content_hash'],$hash)) fail(409,'IDENTITY_CONFLICT','Resumen repetido con contenido diferente.');
+                if(!hash_equals($row['content_hash'],$hash)) fail(409,'IDENTITY_CONFLICT','Identidad repetida con contenido diferente.');
                 $acks[]=['nodeId'=>$node,'nodeBootId'=>$boot,'sequence'=>$seq];
             }
         }

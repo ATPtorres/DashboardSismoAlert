@@ -12,5 +12,11 @@ return [
     'MYSQL_USER' => 'root',
     'MYSQL_PASSWORD' => '',
     'APP_ORIGIN' => 'http://localhost',
-    'DEMO_ENABLED' => 'true',
+    'DEMO_ENABLED' => 'false',
+    'ESP32_STATE_URL' => 'http://192.168.4.1/api/estado',
+    'COLLECTOR_INGEST_URL' => 'http://localhost/DashboardSismoAlert/internal/v1',
+    'DEVICE_GATEWAY_ID' => 'esp32-receptor-v3',
+    'DEVICE_NODE_ID' => '1',
+    'DEVICE_TOKEN' => '',
+    'COLLECTOR_INTERVAL_MS' => 250,
 ];
