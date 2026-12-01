@@ -4,11 +4,11 @@ Mismo origen HTTPS. APP_ORIGIN define Host y Origin exactos. Sin CORS abierto. J
 
 ## Acceso humano
 
-- `GET /api/v1/public/state`: resumen vacío del receptor aún no integrado, disponibilidad de API/BD, demoEnabled. Sin coordenadas/diagnóstico/cuentas. Continúa durante caída de MySQL.
+- `GET /api/v1/public/state`: resumen público sin lecturas privadas, disponibilidad de API/BD y demoEnabled. No expone coordenadas ni diagnóstico.
 - `POST /api/v1/session`: `{username,password}`. Origin requerido, HTTPS, máximo diez intentos por IP/5 min. Devuelve user y csrfToken. Cookie `__Host-sismo_session`, Secure, HttpOnly, SameSite=Strict, 8 horas; DB solo conserva SHA-256 del token criptográfico aleatorio de 256 bits.
 - `GET /api/v1/me`: cuenta efectiva y csrfToken. `DELETE /api/v1/session`: revoca la sesión.
 - `POST /api/v1/me/password`: `{currentPassword,password}`; mínimo 12 bytes/máximo 128, Argon2id 64 MiB/3 iteraciones. Revoca todas las sesiones de la cuenta.
-- `GET /api/v1/state`: proyección para el usuario/sectores, actualmente sin lecturas físicas; incorpora avisos informativos por sector.
+- `GET /api/v1/state`: proyección de telemetría REAL más reciente por nodo de los sectores autorizados, caducidad calculada desde la ingesta, eventos guardados y avisos informativos por sector.
 
 Todas las mutaciones humanas requieren Origin; salvo login, también cookie válida y `X-CSRF-Token`. Sesiones se revocan al cambiar permisos, contraseña o estado. API/BD caídas fallan cerrado; nunca se conserva autorización en una caché del cliente.
 
@@ -16,7 +16,7 @@ Todas las mutaciones humanas requieren Origin; salvo login, también cookie vál
 
 | Ruta | Entrada / resultado |
 | --- | --- |
-| GET `/api/v1/info` | Capacidades reales del software, receptor integrado=false |
+| GET `/api/v1/info` | Capacidades del software; receptor SismoAlert Integral V3 integrado mediante recolector XAMPP; sin comandos de hardware |
 | GET `/api/v1/users` | Hasta 500 cuentas cuyo alcance está íntegramente incluido en el del actor |
 | POST `/api/v1/users` | username, password, role, sectors[]; sin registro abierto |
 | PATCH `/api/v1/users/{id}` | role, active booleano, sectors[]; sin sectores ajenos; mutex transaccional para último administrador |
@@ -46,7 +46,7 @@ Este ejemplo es simulado. Tipos permitidos: ANOMALIA, NORMAL, ERROR_SENSOR, SIN_
 
 Transacción completa o rollback; identidad `(gateway,node,boot,eventId)` única; mismo contenido canónico es idempotente, distinto contenido devuelve 409. ACK `MYSQL_COMMIT` únicamente después de COMMIT. No representa ACK ESP-NOW, orden aplicada ni actuación del buzzer.
 
-`POST /internal/v1/ingest/summaries`: schemaVersion/items, cada registro con nodeId,nodeBootId,sequence,origin,drill,receivedAtGatewayUptimeMs,valid,accelerationG `{x,y,z}` en g, rango ±16; lectura inválida usa null. Identidad `(node,boot,sequence)`. Registro optativo del equipo, no se activa a 4 Hz automáticamente. Retención inicial 7 días; eventos/auditoría 90 días.
+`POST /internal/v1/ingest/summaries`: schemaVersion/items, cada registro incluye nodeId,nodeBootId,sequence,origin,drill,receivedAtGatewayUptimeMs,valid,accelerationG `{x,y,z}` en g, detectionState, link, sensorOK, referenceReady, changeG, gyroscopeDps, rssiDbm, eventNumber, confirmedEventNumber, noAck y locationSnapshot. El adaptador V3 fija receivedAtGatewayUptimeMs=0 porque el JSON del receptor no expone su uptime; emitterUptimeMs conserva tiempo monotónico del emisor y nunca se presenta como UTC. Lectura inválida usa null. Identidad `(node,boot,sequence)`; el recolector consulta nominalmente cada 250 ms y solo ingiere secuencias nuevas. Retención inicial 7 días; eventos/auditoría 90 días.
 
 `POST /internal/v1/authorize`: `{session,operation,sectorId}`. Solo state/diagnostics, con sesión vigente, alcance y rol comprobados en DB; diagnostics requiere administrador. Respuesta no cacheable. No admite comandos ni confía en identidad humana declarada.
 
