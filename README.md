@@ -24,7 +24,7 @@ El último comando solicita una contraseña propia sin mostrarla y solo funciona
 
 El servidor escucha HTTPS en loopback, puerto 8443; la CA de desarrollo es `.local/tls/ca.crt`. Instale únicamente ese certificado público en el almacén de confianza del navegador de pruebas. No desactive TLS. La interfaz HTTP del puerto 8080 no acepta API ni credenciales. MySQL no publica puertos al host; su red Docker es interna y solo compartida con la API. La cuenta de ejecución tiene SELECT/INSERT/UPDATE/DELETE, no DDL. La instalación/migración usa una cuenta de operador distinta.
 
-`tools/setup.sh` puede repetirse: conserva secretos, certificados, cuentas e historial y aplica la migración idempotente 001. No borre volúmenes para actualizar. Renueve certificados antes de expirar (90 días para el de desarrollo).
+`tools/setup.sh` puede repetirse: conserva secretos, certificados, cuentas e historial; aplica la migración inicial 001 y aplica 002 una sola vez según `schema_migrations`. No borre volúmenes para actualizar. Renueve certificados antes de expirar (90 días para el de desarrollo).
 
 ## Inicio rápido con XAMPP (Windows)
 
