@@ -44,7 +44,7 @@ const poller=new Poller(async signal=>demo?demo.snapshot():request(user?'/api/v1
 function render(){
   const now=performance.now(),state=deriveState(snapshot,receivedAt,now,receiver),n=state.node;
   if(!state.axes&&!paused)timeline.gap(now);timeline.trim(paused?pauseAt:now);
-  text('#receiver-label',demo?'Receptor simulado':receiver?'Receptor ESP32 disponible':snapshot?.services?.database==='AVAILABLE'?'Esperando primera lectura del ESP32':'Servicio local no disponible');
+  text('#receiver-label',demo?'Receptor simulado':n?(state.link==='SIN_ENLACE'?'Receptor sin enlace reciente':'Receptor ESP32 · telemetría recibida'):snapshot?.services?.database==='AVAILABLE'?'Esperando primera lectura del ESP32':'Servicio local no disponible');
   text('#last-update',snapshot?.nodes?.length?lastError||'Lectura real recibida · vigencia supervisada':lastError||'Esperando el primer paquete del ESP32');
   text('#origin-badge',demo?'SIMULACIÓN ACTIVA':n?'REAL':'REAL · SIN DATOS');$('#origin-badge').classList.toggle('simulated',!!demo);
   text('#data-service',demo?'Simulación aislada · datos sintéticos no guardados en MySQL':snapshot?.services?.database==='AVAILABLE'?(n?'Telemetría REAL del ESP32 V3 · API y MySQL locales':'MySQL disponible · esperando primera lectura del ESP32'):`Servicio de datos no disponible${lastError?' · '+lastError:''}. Funciones protegidas suspendidas.`);
@@ -70,7 +70,7 @@ async function route(){
   if(['diagnostico','historial','cuentas','configuracion','auditoria'].includes(page)&&user?.role!=='ADMINISTRADOR'){page='cuenta';feedback('Acceso de administrador requerido.');}
   if(page==='simulacion'&&!demoAllowed){page='panel';feedback('La simulación está desactivada en esta instalación.');location.hash='/panel';}
   $$('[data-view]').forEach(el=>el.hidden=el.dataset.view!==page);$$('[data-page]').forEach(el=>el.classList.toggle('active',el.dataset.page===page));text('#page-title',titles[page]);
-  try {if(page==='diagnostico'){text('#diagnostic-output',JSON.stringify(await request('/api/v1/info'),null,2));}if(page==='cuentas')await loadUsers();if(page==='configuracion')await loadConfig();if(page==='panel')render();}catch(e){feedback(e.message);}
+  try {if(page==='diagnostico'){const [info,live]=await Promise.all([request('/api/v1/info'),request('/api/v1/state')]);text('#diagnostic-output',JSON.stringify({api:info,gateway:live.gateway,nodes:live.nodes},null,2));}if(page==='cuentas')await loadUsers();if(page==='configuracion')await loadConfig();if(page==='panel')render();}catch(e){feedback(e.message);}
 }
 function bind(id,event,handler){$(id).addEventListener(event,async e=>{try{await handler(e)}catch(error){feedback(error.message)}});}
 bind('#account-button','click',()=>location.hash='/cuenta');
