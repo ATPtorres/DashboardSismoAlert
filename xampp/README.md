@@ -66,14 +66,14 @@ El firmware V3 entrega el contador del último evento, no un flujo completo de t
 
 ## Simulación del dashboard
 
-La plantilla `xampp.example.php` habilita el modo **Simulación** para pruebas locales. Tras iniciar sesión o abrir el panel, espera a que cargue el estado y selecciona **Simulación** en el menú lateral. Permite probar reposo, anomalía, falla de sensor, pérdida de enlace, calibración, perfil no válido y espera de datos. Son valores sintéticos generados en el navegador: no proceden del MPU6050/ESP32, no activan LEDs ni buzzer, no se envían al backend y no se guardan en MySQL. Para ocultar la opción, cambia `DEMO_ENABLED` a `false` en `xampp.local.php`.
+La plantilla `xampp.example.php` deja el modo **Simulación** desactivado por defecto; puedes habilitarlo manualmente solo para pruebas locales. Tras iniciar sesión o abrir el panel, espera a que cargue el estado y selecciona **Simulación** en el menú lateral. Permite probar reposo, anomalía, falla de sensor, pérdida de enlace, calibración, perfil no válido y espera de datos. Son valores sintéticos generados en el navegador: no proceden del MPU6050/ESP32, no activan LEDs ni buzzer, no se envían al backend y no se guardan en MySQL. Para ocultar la opción, cambia `DEMO_ENABLED` a `false` en `xampp.local.php`.
 
 ## Uso y límites
 
 - URL local: `http://localhost/DashboardSismoAlert/`.
 - Para detenerlo, detén Apache y MySQL desde XAMPP.
 - La API solo acepta HTTP cuando el origen y el cliente son localhost/loopback. No publiques este modo en una LAN ni abras el puerto 80 al exterior. Para uso en red, conserva HTTPS y configura certificados válidos.
-- La demostración continúa desactivada por defecto. No hay firmware real ni receptor físico integrado; el panel indicará que espera datos.
+- La demostración continúa desactivada por defecto. La integración V3 usa el recolector PHP descrito arriba; no se flashea ni altera el firmware.
 - Para restablecer la contraseña de un usuario usa el comando CLI existente `backend/bin/admin.php reset-password NOMBRE`, pasando la contraseña por stdin.
 - XAMPP distribuye MariaDB en lugar de Oracle MySQL. La migración usa sintaxis compatible con MariaDB 10.11 y MySQL 8.
 
