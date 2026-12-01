@@ -108,7 +108,7 @@ async function loadHistory(){
   nextCursor=data.nextCursor;
   $('#history-next').hidden=!nextCursor;
   const total=Number(data.total??0);
-  text('#history-summary',`${total} evento(s) encontrados · página de ${data.items.length} · retención ${data.retentionDays} días. La fecha corresponde a la recepción del servidor, no al instante físico del movimiento.`);
+  text('#history-summary',`${total} evento(s) encontrados · página de ${data.items.length} · retención ${data.retentionDays} días. Las fechas de filtro usan UTC; la tabla muestra hora Bolivia. Es la recepción del servidor, no el instante físico del movimiento.`);
   table($('#history-results'),['ID','EVENTO / NODO','ORIGEN','RECEPCIÓN · HORA BOLIVIA','TIEMPO DE MEDICIÓN'],data.items.map(r=>[
     r.storageId,`${r.event.type} / ${r.event.nodeId}`,r.event.origin,
     new Intl.DateTimeFormat('es-BO',{dateStyle:'short',timeStyle:'medium',timeZone:'America/La_Paz'}).format(new Date(r.ingestedAt)),
