@@ -1,5 +1,5 @@
 -- Importar una sola vez desde phpMyAdmin.
--- Esquema idéntico a la migración oficial backend/migrations/001.sql.
+-- Esquema inicial + índices de backend/migrations/002.sql para instalaciones nuevas.
 CREATE DATABASE IF NOT EXISTS sismoalert CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 USE sismoalert;
 
