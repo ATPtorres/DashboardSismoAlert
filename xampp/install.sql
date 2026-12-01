@@ -40,4 +40,4 @@ CREATE TABLE IF NOT EXISTS config_versions (sector_id VARCHAR(64) NOT NULL, vers
 CREATE TABLE IF NOT EXISTS audit_logs (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, actor_id BIGINT UNSIGNED NULL,
  sector_id VARCHAR(64) NOT NULL, action VARCHAR(64) NOT NULL, resource VARCHAR(120) NOT NULL, outcome VARCHAR(40) NOT NULL,
  correlation_id CHAR(32) NOT NULL, created_at DATETIME(3) NOT NULL DEFAULT (UTC_TIMESTAMP(3)), INDEX(sector_id,id), INDEX idx_audit_created_at(created_at,id));
-INSERT IGNORE INTO schema_migrations(version) VALUES (1);
+INSERT IGNORE INTO schema_migrations(version) VALUES (1),(2);
