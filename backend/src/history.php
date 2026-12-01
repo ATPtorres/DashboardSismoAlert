@@ -4,7 +4,7 @@ declare(strict_types=1);
 function history(array $u,string $path): never {
     $s=sector($u,$_GET['sectorId']??'');
     $cursor=$_GET['cursor']??'0';
-    if(!preg_match('/^\d{1,20}$/D',$cursor)) fail(400,'INVALID_CURSOR','Cursor inválido.');
+    if(!is_string($cursor)||!preg_match('/^\d{1,20}$/D',$cursor)) fail(400,'INVALID_CURSOR','Cursor inválido.');
     $origin=$_GET['origin']??'REAL';
     if(!in_array($origin,['REAL','SIMULATED'],true)) fail(400,'INVALID_ORIGIN','Origen inválido.');
     $limit=filter_var($_GET['limit']??20,FILTER_VALIDATE_INT,['options'=>['min_range'=>1,'max_range'=>50]]);
