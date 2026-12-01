@@ -32,3 +32,10 @@
 @media(max-width:800px){.simulation-layout{grid-template-columns:1fr}}
 @media(max-width:560px){.heading-status{display:block;width:100%;text-align:left;padding:12px}.service-line{font-size:10px;line-height:1.7}.simulation-card,.simulation-info{padding:19px}.simulation-card-head{align-items:flex-start}.simulation-actions{display:grid;grid-template-columns:1fr}.simulation-actions .button{width:100%}.simulation-preview{align-items:flex-start;flex-direction:column}.simulation-preview .button{width:100%}}
 @media(prefers-reduced-motion:reduce){.status-card{transition:none}.status-card:hover{transform:none}}
+
+/* Persisted event history filters */
+.history-summary{margin:0 0 14px;color:var(--muted);font-size:11px;line-height:1.7}
+#history-results{margin-top:12px}
+#history-results table{min-width:720px}
+#history-results tbody tr:hover{background:#f7f9fd}
+@media(max-width:560px){.toolbar label{min-width:100%;}.history-summary{font-size:10px}}

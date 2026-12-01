@@ -10,7 +10,7 @@ let user=null,snapshot=null,receivedAt=0,receiver=false,demo=null,demoAllowed=fa
 const map=new LocalMap($('#map'),$('#map-message'),$('#map-attribution'));map.load();
 function feedback(message,error=true){const box=$('#feedback');box.textContent=message;box.hidden=!message;box.classList.toggle('error',error);}
 function empty(el,title,detail){const box=document.createElement('div');box.className='empty-events';const strong=document.createElement('strong');strong.textContent=title;box.append(strong,document.createTextNode(detail));el.replaceChildren(box);}
-function clearPrivate(){user=null;api.csrf=null;if(!demo){snapshot=null;receiver=false;timeline=new Timeline();events=new EventStore();renderEvents();}for(const id of ['#users-list','#history-results','#diagnostic-output','#audit-results','#published-notices'])$(id).replaceChildren();$('#config-form').reset();configVersion=0;updateAccount();}
+function clearPrivate(){user=null;api.csrf=null;if(!demo){snapshot=null;receiver=false;timeline=new Timeline();events=new EventStore();renderEvents();}for(const id of ['#users-list','#history-results','#history-summary','#diagnostic-output','#audit-results','#published-notices'])$(id).replaceChildren();$('#config-form').reset();configVersion=0;updateAccount();}
 async function request(path,options){try{return await api.request(path,options)}catch(e){if([401,503].includes(e.status)){clearPrivate();if(!['panel','eventos','ayuda','cuenta'].includes(location.hash.slice(2)))location.hash='/cuenta';}throw e;}}
 function updateAccount(){
   $$('[data-admin]').forEach(el=>el.hidden=user?.role!=='ADMINISTRADOR');
@@ -70,7 +70,7 @@ async function route(){
   if(['diagnostico','historial','cuentas','configuracion','auditoria'].includes(page)&&user?.role!=='ADMINISTRADOR'){page='cuenta';feedback('Acceso de administrador requerido.');}
   if(page==='simulacion'&&!demoAllowed){page='panel';feedback('La simulación está desactivada en esta instalación.');location.hash='/panel';}
   $$('[data-view]').forEach(el=>el.hidden=el.dataset.view!==page);$$('[data-page]').forEach(el=>el.classList.toggle('active',el.dataset.page===page));text('#page-title',titles[page]);
-  try {if(page==='diagnostico'){const [info,live]=await Promise.all([request('/api/v1/info'),request('/api/v1/state')]);text('#diagnostic-output',JSON.stringify({api:info,gateway:live.gateway,nodes:live.nodes},null,2));}if(page==='cuentas')await loadUsers();if(page==='configuracion')await loadConfig();if(page==='panel')render();}catch(e){feedback(e.message);}
+  try {if(page==='diagnostico'){const [info,live]=await Promise.all([request('/api/v1/info'),request('/api/v1/state')]);text('#diagnostic-output',JSON.stringify({api:info,gateway:live.gateway,nodes:live.nodes},null,2));}if(page==='cuentas')await loadUsers();if(page==='configuracion')await loadConfig();if(page==='historial')await loadHistory();if(page==='panel')render();}catch(e){feedback(e.message);}
 }
 function bind(id,event,handler){$(id).addEventListener(event,async e=>{try{await handler(e)}catch(error){feedback(error.message)}});}
 bind('#account-button','click',()=>location.hash='/cuenta');
@@ -102,9 +102,21 @@ function table(container,headers,rows){
   const wrap=document.createElement('div');wrap.className='table-scroll';const t=document.createElement('table'),head=document.createElement('thead'),tr=document.createElement('tr');
   headers.forEach(h=>{const th=document.createElement('th');th.textContent=h;th.scope='col';tr.append(th)});head.append(tr);t.append(head);const b=document.createElement('tbody');rows.forEach(row=>{const r=document.createElement('tr');row.forEach(v=>{const td=document.createElement('td');td.textContent=String(v??'—');r.append(td)});b.append(r)});t.append(b);wrap.append(t);container.replaceChildren(wrap);
 }
-function historyQuery(){return new URLSearchParams({sectorId:$('#history-sector').value,origin:$('#history-origin').value,cursor:historyCursor,limit:'20'});}
-async function loadHistory(){const data=await request('/api/v1/events?'+historyQuery());nextCursor=data.nextCursor;$('#history-next').hidden=!nextCursor;table($('#history-results'),['ID','EVENTO / NODO','ORIGEN','INGESTA · AMERICA/LA_PAZ','TIEMPO DE MEDICIÓN'],data.items.map(r=>[r.storageId,`${r.event.type} / ${r.event.nodeId}`,r.event.origin,new Intl.DateTimeFormat('es-BO',{dateStyle:'short',timeStyle:'medium',timeZone:'America/La_Paz'}).format(new Date(r.ingestedAt)),r.event.timeSource]));}
+function historyQuery(){return new URLSearchParams({sectorId:$('#history-sector').value,origin:$('#history-origin').value,type:$('#history-type').value,from:$('#history-from').value,to:$('#history-to').value,cursor:historyCursor,limit:'20'});}
+async function loadHistory(){
+  const data=await request('/api/v1/events?'+historyQuery());
+  nextCursor=data.nextCursor;
+  $('#history-next').hidden=!nextCursor;
+  const total=Number(data.total??0);
+  text('#history-summary',`${total} evento(s) encontrados · página de ${data.items.length} · retención ${data.retentionDays} días. Las fechas de filtro usan UTC; la tabla muestra hora Bolivia. Es la recepción del servidor, no el instante físico del movimiento.`);
+  table($('#history-results'),['ID','EVENTO / NODO','ORIGEN','RECEPCIÓN · HORA BOLIVIA','TIEMPO DE MEDICIÓN'],data.items.map(r=>[
+    r.storageId,`${r.event.type} / ${r.event.nodeId}`,r.event.origin,
+    new Intl.DateTimeFormat('es-BO',{dateStyle:'short',timeStyle:'medium',timeZone:'America/La_Paz'}).format(new Date(r.ingestedAt)),
+    r.event.timeSource
+  ]));
+}
 bind('#history-load','click',async()=>{historyCursor='0';await loadHistory()});bind('#history-next','click',async()=>{historyCursor=nextCursor;await loadHistory()});
+for(const id of ['#history-type','#history-from','#history-to','#history-origin','#history-sector'])bind(id,'change',async()=>{historyCursor='0';await loadHistory()});
 for(const format of ['csv','json'])bind('#export-'+format,'click',async()=>{const response=await fetch(api.url(`/api/v1/export/events.${format}?${historyQuery()}`),{credentials:'same-origin',cache:'no-store'});if(!response.ok){const r=await response.json();throw new Error(r.error.message)}const url=URL.createObjectURL(await response.blob()),a=document.createElement('a');a.href=url;a.download=`sismoalert-${$('#history-origin').value.toLowerCase()}-events.${format}`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
 async function loadUsers(){
   const {users}=await request('/api/v1/users');const list=$('#users-list');list.replaceChildren();

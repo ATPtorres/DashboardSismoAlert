@@ -22,7 +22,7 @@ Todas las mutaciones humanas requieren Origin; salvo login, también cookie vál
 | PATCH `/api/v1/users/{id}` | role, active booleano, sectors[]; sin sectores ajenos; mutex transaccional para último administrador |
 | GET `/api/v1/config?sectorId=S01` | version, desired.notice, appliedToHardware=false |
 | PATCH `/api/v1/config` | sectorId, expectedVersion, notice (≤1000 bytes); conflicto 409, histórico atómico |
-| GET `/api/v1/events?sectorId=S01&origin=REAL&cursor=0&limit=20` | Máximo 50, orden por ID estable; nextCursor, lastCursor, cursorDiscontinuity |
+| GET `/api/v1/events?sectorId=S01&origin=REAL&type=ANOMALIA&from=2026-01-01&to=2026-01-31&cursor=0&limit=20` | Filtros opcionales por tipo y fecha de ingesta (inclusive); máximo 50, total, nextCursor, lastCursor y cursorDiscontinuity |
 | GET `/api/v1/export/events.csv` o `.json` | Mismos filtros/paginación; exporta una página, no todo el histórico |
 | GET `/api/v1/audit?sectorId=S01&cursor=0` | Páginas de 50 acciones autorizadas con tiempo SERVER_UTC |
 | `/api/v1/commands...` | 501 CAPABILITY_UNAVAILABLE tras comprobar permisos |
@@ -30,7 +30,7 @@ Todas las mutaciones humanas requieren Origin; salvo login, también cookie vál
 
 Roles: USUARIO y ADMINISTRADOR. Un administrador solo gestiona cuentas cuyo alcance completo está dentro del suyo; tampoco puede asignar sectores adicionales. Configuración es un aviso informativo, no parámetros de calibración ni una orden de evacuación.
 
-CSV neutraliza fórmulas en texto y conserva negativos numéricos; incluye origen, simulacro, bootId, secuencia, tiempo, coordenadas/unidades, perfil y advertencia de cobertura parcial. JSON conserva snapshot y calidad de tiempo. La página siguiente se solicita con nextCursor; CSV lo devuelve en X-Next-Cursor. Si un cursor desapareció por retención, cursorDiscontinuity=true. No se promete registro completo del sensor.
+CSV neutraliza fórmulas en texto y conserva negativos numéricos; incluye origen, simulacro, bootId, secuencia, tiempo, coordenadas/unidades, perfil y advertencia de cobertura parcial. JSON conserva snapshot y calidad de tiempo. La página siguiente se solicita con nextCursor; CSV lo devuelve en X-Next-Cursor. Filtros type/from/to se aplican también a exportaciones. Las fechas from/to son días UTC inclusivos y consultan ingested_at (UTC del servidor), no el instante físico del movimiento. Si un cursor desapareció por retención, cursorDiscontinuity=true. No se promete registro completo del sensor.
 
 ## Identidad de dispositivo
 
@@ -46,7 +46,7 @@ Este ejemplo es simulado. Tipos permitidos: ANOMALIA, NORMAL, ERROR_SENSOR, SIN_
 
 Transacción completa o rollback; identidad `(gateway,node,boot,eventId)` única; mismo contenido canónico es idempotente, distinto contenido devuelve 409. ACK `MYSQL_COMMIT` únicamente después de COMMIT. No representa ACK ESP-NOW, orden aplicada ni actuación del buzzer.
 
-`POST /internal/v1/ingest/summaries`: schemaVersion/items, cada registro incluye nodeId,nodeBootId,sequence,origin,drill,receivedAtGatewayUptimeMs,valid,accelerationG `{x,y,z}` en g, detectionState, link, sensorOK, referenceReady, changeG, gyroscopeDps, rssiDbm, eventNumber, confirmedEventNumber, noAck y locationSnapshot. Los campos de diagnóstico V3 son opcionales para mantener compatibilidad con clientes anteriores. El adaptador V3 fija receivedAtGatewayUptimeMs=0 porque el JSON del receptor no expone su uptime; emitterUptimeMs conserva tiempo monotónico del emisor, ageAtObservationMs se deja en cero para preservar idempotencia y ninguno se presenta como UTC. Lectura inválida usa null. Identidad `(node,boot,sequence)`; el recolector consulta nominalmente cada 250 ms y solo ingiere secuencias nuevas. Retención inicial 7 días; eventos/auditoría 90 días.
+`POST /internal/v1/ingest/summaries`: schemaVersion/items, cada registro incluye nodeId,nodeBootId,sequence,origin,drill,receivedAtGatewayUptimeMs,valid,accelerationG `{x,y,z}` en g, detectionState, link, sensorOK, referenceReady, changeG, gyroscopeDps, rssiDbm, eventNumber, confirmedEventNumber, noAck y locationSnapshot. Los campos de diagnóstico V3 son opcionales para mantener compatibilidad con clientes anteriores. El adaptador V3 fija receivedAtGatewayUptimeMs=0 porque el JSON del receptor no expone su uptime; emitterUptimeMs conserva tiempo monotónico del emisor, ageAtObservationMs se deja en cero para preservar idempotencia y ninguno se presenta como UTC. Lectura inválida usa null. Identidad `(node,boot,sequence)`; el recolector consulta nominalmente cada 250 ms y solo ingiere secuencias nuevas. Retención inicial 7 días; eventos/auditoría 90 días. La ingestión de resúmenes de alta frecuencia no crea una entrada de auditoría por cada muestra; los eventos y las acciones administrativas sí se auditan.
 
 `POST /internal/v1/authorize`: `{session,operation,sectorId}`. Solo state/diagnostics, con sesión vigente, alcance y rol comprobados en DB; diagnostics requiere administrador. Respuesta no cacheable. No admite comandos ni confía en identidad humana declarada.
 

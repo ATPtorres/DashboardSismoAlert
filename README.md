@@ -6,7 +6,7 @@ Panel local de vibraciones en español, sin dependencias de red en el navegador.
 
 ## Estado de la entrega
 
-Implementados y probados: frontend adaptable, estados independientes y caducidad, demostración explícita, sesiones HTTPS, cuentas/sectores/revocación, protección concurrente del último administrador, configuración versionada, auditoría, historial/exportación, ingesta transaccional e idempotente, copias/restauración de prueba y empaquetado de recursos estáticos.
+Implementados y probados: frontend adaptable, estados independientes y caducidad, demostración explícita, sesiones HTTPS, cuentas/sectores/revocación, protección concurrente del último administrador, configuración versionada, auditoría, historial con filtros por tipo/fecha y exportación CSV/JSON, gráficas de escala adaptativa, ingesta transaccional e idempotente, índices de retención y auditoría de bajo volumen, copias/restauración de prueba y empaquetado de recursos estáticos.
 
 **Integración de hardware V3:** el adaptador de esta rama está preparado para el firmware externo SismoAlert Integral V3. El usuario confirma que el emisor, el receptor y la comunicación ESP-NOW ya fueron validados físicamente. El repositorio no copia ni modifica esos sketches: un recolector PHP en el PC consulta `http://192.168.4.1/api/estado`, registra secuencias reales en MySQL y alimenta el dashboard autenticado. El panel web que ya sirve el receptor permanece independiente. La ejecución real todavía requiere aprovisionar el token local, configurar XAMPP y mantener el recolector activo. Véase [guía XAMPP + ESP32](xampp/README.md) y [notas de integración](docs/integration-notes.md).
 
@@ -24,7 +24,7 @@ El último comando solicita una contraseña propia sin mostrarla y solo funciona
 
 El servidor escucha HTTPS en loopback, puerto 8443; la CA de desarrollo es `.local/tls/ca.crt`. Instale únicamente ese certificado público en el almacén de confianza del navegador de pruebas. No desactive TLS. La interfaz HTTP del puerto 8080 no acepta API ni credenciales. MySQL no publica puertos al host; su red Docker es interna y solo compartida con la API. La cuenta de ejecución tiene SELECT/INSERT/UPDATE/DELETE, no DDL. La instalación/migración usa una cuenta de operador distinta.
 
-`tools/setup.sh` puede repetirse: conserva secretos, certificados, cuentas e historial y aplica la migración idempotente 001. No borre volúmenes para actualizar. Renueve certificados antes de expirar (90 días para el de desarrollo).
+`tools/setup.sh` puede repetirse: conserva secretos, certificados, cuentas e historial; aplica la migración inicial 001 y aplica 002 una sola vez según `schema_migrations`. No borre volúmenes para actualizar. Renueve certificados antes de expirar (90 días para el de desarrollo).
 
 ## Inicio rápido con XAMPP (Windows)
 
