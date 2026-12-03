@@ -72,6 +72,7 @@ void recibido(const esp_now_recv_info_t *info,const uint8_t *datos,int longitud)
   r.rssi=info->rx_ctrl->rssi;r.llegada=millis();if(xQueueSend(cola,&r,0)!=pdTRUE)descartes++;
 }
 void invalidarQos(){if(fase==ESPERANDO||fase==EN_CURSO||fase==CERRANDO){medicion.invalida=true;fase=INCOMPLETA;qosDescartesFin=descartes-qosDescartesBase;registrar(QOS_ERROR,medicion.sesion);}}
+void emitirSerialNDJSON();
 void procesar(const Entrada &r){
   const Paquete &p=r.p;
   if(millis()-r.llegada>VIGENCIA_MS)return;
@@ -79,9 +80,11 @@ void procesar(const Entrada &r){
     // Un evento nuevo puede recuperar una transicion cuya telemetria se perdio.
     // Un evento mas antiguo que el estado ya aplicado solo se registra y confirma.
     if(p.arranque!=bootTx)return; // La telemetria fresca establece primero la sesion.
-    if(p.evento && p.evento>ultimoEvento){ultimoEvento=p.evento;registrar(EVENTO_RX,p.evento);eventosConfirmados++;}
-    if(p.secuencia>ultimoSeq){ultimoSeq=p.secuencia;ultimo=p;ultimoRSSI=r.rssi;llegadaUltima=r.llegada;hayDatos=true;}
+    bool nuevo=false;
+    if(p.evento && p.evento>ultimoEvento){ultimoEvento=p.evento;registrar(EVENTO_RX,p.evento);eventosConfirmados++;nuevo=true;}
+    if(p.secuencia>ultimoSeq){ultimoSeq=p.secuencia;ultimo=p;ultimoRSSI=r.rssi;llegadaUltima=r.llegada;hayDatos=true;nuevo=true;}
     if(p.evento && ackCantidad<16){Paquete a;a.tipo=ACK;a.arranque=p.arranque;a.evento=p.evento;ackCola[(ackCabeza+ackCantidad)%16]=a;ackCantidad++;}
+    if(nuevo)emitirSerialNDJSON();
     return;
   }
   if(p.arranque!=bootTx){
@@ -105,6 +108,26 @@ void procesar(const Entrada &r){
   if(p.secuencia<=ultimoSeq)return;
   ultimoSeq=p.secuencia;ultimo=p;ultimoRSSI=r.rssi;llegadaUltima=r.llegada;hayDatos=true;
   puntos[puntoCabeza]={p.secuencia,p.tiempoMs,p.cambio};puntoCabeza=(puntoCabeza+1)%8;if(puntoCantidad<8)puntoCantidad++;
+  emitirSerialNDJSON();
+}
+void emitirSerialNDJSON(){
+  bool enlace=hayDatos&&millis()-llegadaUltima<=VIGENCIA_MS;
+  bool sensor=enlace&&ultimo.estado!=ERROR_SENSOR;
+  char b[720];
+  snprintf(b,sizeof(b),
+    "{\"estado\":\"%s\",\"evento\":%lu,\"cambio\":%.3f,\"secuencia\":%lu,\"rssi\":%d,\"timestamp\":%lu,"
+    "\"antiguedadMs\":%lu,"
+    "\"origen\":\"SENSOR\",\"nodo\":1,\"arranque\":%lu,\"tiempoEmisorMs\":%lu,\"enlace\":%s,\"sensorOK\":%s,\"referenciaLista\":%s,"
+    "\"ax\":%.6f,\"ay\":%.6f,\"az\":%.6f,\"gx\":%.6f,\"gy\":%.6f,\"gz\":%.6f,"
+    "\"confirmado\":%lu,\"sinAck\":%s,\"latitud\":%.7f,\"longitud\":%.7f}",
+    estadoActual(),(unsigned long)ultimo.evento,ultimo.cambio,(unsigned long)ultimo.secuencia,
+    (int)ultimoRSSI,(unsigned long)millis(),(unsigned long)(hayDatos?millis()-llegadaUltima:0),
+    (unsigned long)bootTx,(unsigned long)ultimo.tiempoMs,
+    enlace?"true":"false",sensor?"true":"false",(sensor&&ultimo.estado!=REFERENCIA)?"true":"false",
+    ultimo.ax,ultimo.ay,ultimo.az,ultimo.gx,ultimo.gy,ultimo.gz,
+    (unsigned long)ultimo.confirmado,(ultimo.flags&EVENTO_SIN_ACK)?"true":"false",
+    ultimo.latitudE7/1e7,ultimo.longitudE7/1e7);
+  Serial.println(b);
 }
 String estadoJson(){
   bool enlace=hayDatos&&millis()-llegadaUltima<=VIGENCIA_MS;
@@ -197,7 +220,7 @@ void loop(){
   if(!listo){delay(50);return;}
   Entrada r;for(int i=0;i<12&&xQueueReceive(cola,&r,0)==pdTRUE;i++)procesar(r);
   const char *estado=estadoActual();
-  if(strcmp(estado,ultimoEstado)){registrar(ESTADO,!strcmp(estado,"SIN_ENLACE")?9:ultimo.estado);ultimoEstado=estado;Serial.printf("ESTADO %s\n",estado);}
+  if(strcmp(estado,ultimoEstado)){registrar(ESTADO,!strcmp(estado,"SIN_ENLACE")?9:ultimo.estado);ultimoEstado=estado;Serial.printf("ESTADO %s\n",estado);if(!strcmp(estado,"SIN_ENLACE")&&hayDatos)emitirSerialNDJSON();}
   bool normal=!strcmp(estado,"NORMAL"),alarma=!strcmp(estado,"ALERTA"),ref=!strcmp(estado,"REFERENCIA");
   digitalWrite(VERDE,normal?HIGH:ref?(millis()/250)%2:LOW);
   digitalWrite(ROJO,alarma?HIGH:(!normal&&!ref)?(millis()/500)%2:LOW);

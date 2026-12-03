@@ -26,6 +26,20 @@ function handleInternal(string $path,string $method): never {
         if(!$u||($b['operation']==='diagnostics'&&$u['role']!=='ADMINISTRADOR')) fail(403,'FORBIDDEN','Operación no autorizada.');
         reply(['authorized'=>true,'userId'=>(string)$u['id'],'operation'=>$b['operation'],'sectorId'=>$gw['sector_id'],'cacheable'=>false]);
     }
+    if($path==='/internal/v1/ingest/serial-status') {
+        noExtra($b,['status','port','source','detail']);
+        $allowedStatus=['SIN DISPOSITIVO','CONECTADO','RECIBIENDO TELEMETRÍA','SIN DATOS','ERROR DE COMUNICACIÓN'];
+        $status=$b['status']??null;
+        if(!is_string($status)||!in_array($status,$allowedStatus,true)) fail(400,'INVALID_STATUS','Estado de conexión serial inválido.');
+        $source=$b['source']??'SERIAL';
+        if(!in_array($source,['SERIAL','HTTP'],true)) fail(400,'INVALID_SOURCE','Fuente de telemetría inválida.');
+        $port=$b['port']??null;
+        if($port!==null&&(!is_string($port)||strlen($port)>40)) fail(400,'INVALID_PORT','Puerto serial inválido.');
+        $detail=preg_replace('/[\x00-\x1f]+/',' ',(string)($b['detail']??''));
+        $detail=substr($detail===null?'':$detail,0,255);
+        query('INSERT INTO gateway_status(gateway_id,status,port,source,detail,updated_at) VALUES (?,?,?,?,?,UTC_TIMESTAMP(3)) ON DUPLICATE KEY UPDATE status=VALUES(status),port=VALUES(port),source=VALUES(source),detail=VALUES(detail),updated_at=UTC_TIMESTAMP(3)',[$gw['id'],$status,$port,$source,$detail]);
+        reply(['stored'=>true,'status'=>$status]);
+    }
     if(!in_array($path,['/internal/v1/ingest/events','/internal/v1/ingest/summaries'],true)) fail(404,'NOT_FOUND','Ruta no disponible.');
     noExtra($b,['schemaVersion','items']);
     if(($b['schemaVersion']??null)!==1||!is_array($b['items']??null)||!array_is_list($b['items'])||count($b['items'])<1||count($b['items'])>20) fail(400,'INVALID_BATCH','Lote inválido (máximo 20 registros).');

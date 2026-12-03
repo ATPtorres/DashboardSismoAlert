@@ -39,8 +39,11 @@ export class Timeline {
     if (key !== this.key) { if (this.key) this.gaps++; this.points = []; this.sequence = null; this.key = key; }
     if (this.sequence !== null && n.sequence <= this.sequence) { if (!state.axes) this.gap(at); return; }
     if (this.sequence !== null && (n.sequence !== this.sequence + 1 || at - (this.points.at(-1)?.at ?? at) > 1500)) this.gap(at - 1);
-    this.sequence = n.sequence; this.points.push({at, axes: state.axes}); this.trim(at);
+    this.sequence = n.sequence;
+    const change = state.axes && Number.isFinite(n.measurement?.changeG) ? n.measurement.changeG : null;
+    this.points.push({at, axes: state.axes, change});
+    this.trim(at);
   }
-  gap(at) { if (this.points.length && this.points.at(-1).axes !== null) this.points.push({at, axes: null}); this.trim(at); }
+  gap(at) { if (this.points.length && this.points.at(-1).axes !== null) this.points.push({at, axes: null, change: null}); this.trim(at); }
   trim(now) { this.points = this.points.filter(p => now - p.at <= 60000).slice(-240); }
 }

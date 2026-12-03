@@ -39,3 +39,28 @@
 #history-results table{min-width:720px}
 #history-results tbody tr:hover{background:#f7f9fd}
 @media(max-width:560px){.toolbar label{min-width:100%;}.history-summary{font-size:10px}}
+
+/* Integración USB serial, telemetría de detalle y alerta manual */
+.pill.ok{background:#dcfce7;color:#166534}
+.pill.warn{background:#fef3b2;color:#6d5100}
+.pill.bad{background:#fee2e2;color:#991b1b}
+.pill.busy{background:#dbeafe;color:#1e40af}
+.pill.neutral{background:#eef2f7;color:#475569}
+.serial-line{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:13px 15px;margin:14px 0 17px;background:#fff;border:1px solid var(--border);border-radius:8px;font-size:11px;color:var(--muted)}
+.serial-line small{margin-left:auto;font-size:10px}
+.detail-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:15px;margin-bottom:23px}
+.manual-alert-bar{display:flex;align-items:center;justify-content:space-between;gap:15px;flex-wrap:wrap;background:#fff;border:1px solid var(--border);border-left:4px solid #94a3b8;border-radius:9px;padding:16px 20px;margin:0 0 20px}
+.manual-alert-bar.active{background:#fff1ef;border-left-color:var(--red)}
+.manual-alert-copy strong{font-size:11px;letter-spacing:1px}
+.manual-alert-copy p{margin:6px 0 0;font-size:11px;color:var(--muted)}
+.manual-alert-actions{display:flex;gap:10px;flex-wrap:wrap}
+.button.danger{background:var(--red)}
+.button.danger:hover{background:#7f1d1d}
+.chart-subhead{display:flex;align-items:center;justify-content:space-between;padding:18px 22px 0;font-size:12px;font-weight:650}
+.chart-subhead span{font-size:9px;font-weight:400;color:var(--muted)}
+.chart-wrap-sub{height:150px}
+.measurements{grid-template-columns:repeat(3,1fr);row-gap:18px}
+.measurements>div:nth-child(3n){border-right:0}
+.measurements .note small{display:block;margin:7px 0 0;font-size:8px}
+@media(min-width:1600px){.chart-wrap-sub{height:190px}}
+@media(max-width:560px){.measurements{grid-template-columns:1fr 1fr}.measurements>div{border-right:0}.serial-line small{margin-left:0;width:100%}.manual-alert-actions{width:100%}.manual-alert-actions .button{flex:1}}

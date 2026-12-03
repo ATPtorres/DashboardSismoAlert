@@ -17,8 +17,8 @@ El usuario confirma que ambos ESP32 ya fueron validados físicamente. El adaptad
 
 ```text
 MPU6050 -> ESP32 emisor --ESP-NOW V3--> ESP32 receptor
-                                         | panel local HTTP (permanece)
-                                         | GET /api/estado
+                                         | 1) USB serial NDJSON (principal) · tools/serial-reader.ps1
+                                         | 2) panel local HTTP (respaldo automático) · GET /api/estado
                                          v
                               PC conectado al SoftAP
                               tools/esp32-collector.php
@@ -33,6 +33,30 @@ MPU6050 -> ESP32 emisor --ESP-NOW V3--> ESP32 receptor
                                          v
                               Dashboard /api/v1/state
 ```
+
+### Enlace principal USB serial
+
+El receptor emite **un objeto JSON por línea (NDJSON)** en su UART USB a 115200 baudios, con el mismo contenido
+del JSON del panel local más `antiguedadMs`. El contrato completo está en [`serial-ndjson.md`](serial-ndjson.md); al
+firmware solo se le añadió ese campo y la función de emisión, sin tocar `protocolo_v3.h` ni el emisor.
+
+`tools/serial-reader.ps1` detecta el puerto CP210x/CH340 automáticamente (o el indicado en
+`.local/serial-port.json`), ignora las líneas que no son telemetría y publica los cinco estados de conexión
+(`SIN DISPOSITIVO`, `CONECTADO`, `RECIBIENDO TELEMETRÍA`, `SIN DATOS`, `ERROR DE COMUNICACIÓN`).
+
+`tools/esp32-collector.php` usa el serial como fuente **principal** y solo consulta `http://192.168.4.1/api/estado`
+como **respaldo automático** cuando no llega telemetría USB durante `SERIAL_FALLBACK_MS` (8 s por defecto); vuelve
+al serial en cuanto reaparece. Con `--source http` conserva el comportamiento anterior de consulta única. En
+cualquier caso la ingesta en MySQL y la API no cambian.
+
+### Estado de conexión y alerta general
+
+- `POST /internal/v1/ingest/serial-status` guarda el estado del enlace en `gateway_status`;
+  `GET /api/v1/state` lo publica como `serialConnection` (`status`, `port`, `source`, `detail`, `ageMs`).
+- `POST /api/v1/manual-alert` (solo ADMINISTRADOR, con CSRF) activa o finaliza una **alerta general**: escribe un
+  evento real tipo `ANOMALIA`/`NORMAL` en `events` y una fila por sector en `manual_alerts`. No envía comandos
+  ESP-NOW: el protocolo y el firmware no se alteran.
+- `GET /api/public/status` devuelve `{"estado":"NORMAL"}` o `{"estado":"ALERTA"}` para futuros integradores.
 
 El proceso PHP CLI consulta el JSON V3 cada 250 ms. Solo envía una fila por secuencia nueva, más el último evento identificado por `arranque:evento`. Las escrituras se realizan con el token aleatorio de gateway y las transacciones existentes; el dashboard no recibe el token. La API proyecta las lecturas más recientes únicamente a usuarios autenticados con acceso al sector. La vista pública sigue sin exponer coordenadas ni diagnóstico.
 

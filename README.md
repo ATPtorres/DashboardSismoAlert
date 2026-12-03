@@ -8,7 +8,19 @@ Panel local de vibraciones en español, sin dependencias de red en el navegador.
 
 Implementados y probados: frontend adaptable, estados independientes y caducidad, demostración explícita, sesiones HTTPS, cuentas/sectores/revocación, protección concurrente del último administrador, configuración versionada, auditoría, historial con filtros por tipo/fecha y exportación CSV/JSON, gráficas de escala adaptativa, ingesta transaccional e idempotente, índices de retención y auditoría de bajo volumen, copias/restauración de prueba y empaquetado de recursos estáticos.
 
-**Integración de hardware V3:** el repositorio ahora incluye el firmware completo de la pareja **SismoAlert Integral V3** dentro de `firmware/` (`SismoAlert_Integral_V3_Emisor` y `SismoAlert_Integral_V3_Receptor`), junto con su protocolo binario compartido (`protocolo_v3.h`) y recursos embebidos. El emisor y el receptor ya fueron validados físicamente por el usuario sobre ESP32 con comunicación ESP-NOW cifrada. En paralelo, el recolector PHP en el PC (`tools/esp32-collector.php`) consulta `http://192.168.4.1/api/estado`, registra secuencias y eventos reales en MySQL/MariaDB y alimenta el dashboard autenticado. El panel web embebido del receptor y su señalización física permanecen autónomos e independientes. Para la ejecución integrada con el dashboard local se requiere aprovisionar el token en el equipo (`tools/provision-esp32.ps1`), configurar XAMPP o Docker y mantener el recolector activo. Véase [guía XAMPP + ESP32](xampp/README.md) y [notas de integración](docs/integration-notes.md).
+**Integración de hardware V3:** el repositorio ahora incluye el firmware completo de la pareja **SismoAlert Integral V3** dentro de `firmware/` (`SismoAlert_Integral_V3_Emisor` y `SismoAlert_Integral_V3_Receptor`), junto con su protocolo binario compartido (`protocolo_v3.h`) y recursos embebidos. El emisor y el receptor ya fueron validados físicamente por el usuario sobre ESP32 con comunicación ESP-NOW cifrada. En paralelo, el recolector PHP en el PC (`tools/esp32-collector.php`) usa la **salida serial USB NDJSON del receptor como enlace principal** (lector `tools/serial-reader.ps1` con auto-detección de puerto) y consulta `http://192.168.4.1/api/estado` solo como **respaldo automático**; registra secuencias, eventos reales y el estado de conexión en MySQL/MariaDB y alimenta el dashboard autenticado. El panel web embebido del receptor y su señalización física permanecen autónomos e independientes. Para la ejecución integrada con el dashboard local se requiere aprovisionar el token en el equipo (`tools/provision-esp32.ps1`), configurar XAMPP o Docker y mantener el recolector activo. Véase [guía XAMPP + ESP32](xampp/README.md), [notas de integración](docs/integration-notes.md), [contrato NDJSON](docs/serial-ndjson.md) y [guía de pruebas del enlace serial](docs/test-serial.md).
+
+### Avances de esta iteración: enlace serial USB como fuente principal
+
+Todo lo siguiente está implementado y verificado en equipo real (ESP32 + XAMPP/Apache + MariaDB):
+
+- **Receptor NDJSON:** `emitirSerialNDJSON()` emite **una línea JSON por actualización válida** (paquete `DATO`, `EVENTO` y la transición a `SIN_ENLACE`), con el campo `antiguedadMs` y búfer ampliado a 720 B. Es el único cambio de firmware: `protocolo_v3.h`, el emisor, los LED y el buzzer **no se modifican**.
+- **Cinco estados de conexión** reportados al backend: `SIN DISPOSITIVO`, `CONECTADO`, `RECIBIENDO TELEMETRÍA`, `SIN DATOS` y `ERROR DE COMUNICACIÓN`, persistidos por `POST /internal/v1/ingest/serial-status` en la tabla `gateway_status` (migración `backend/migrations/003.sql`, junto a `manual_alerts`).
+- **Colector resistente a fallos** (`tools/esp32-collector.php`): auto-detección y reconexión del puerto, **respaldo WiFi automático** a `http://192.168.4.1/api/estado` tras `SERIAL_FALLBACK_MS` (8 s) sin telemetría USB, timeouts acotados a 2 s, log sin búfer y **canal lector por archivo** (`.local/serial-stream.ndjson`): en Windows los pipes de `proc_open()` no admiten lectura no bloqueante en PHP, por lo que se leen por offset y nunca se bloquea el bucle. Un `409 IDENTITY_CONFLICT` al reenviar un evento se trata como «ya almacenado».
+- **Dashboard ampliado para ADMINISTRADOR:** franja de conexión con los 5 estados, puerto y fuente; tarjeta de estado del receptor (`NORMAL`, `REFERENCIA`, `ALERTA`, `ERROR_SENSOR`, `SIN_ENLACE`); telemetría con RSSI, intensidad (`cambio`), fecha/hora y antigüedad; gráfica de intensidad con umbral `0,12 g`.
+- **Alerta general manual:** botones `ACTIVAR ALERTA GENERAL` / `FINALIZAR ALERTA` con el mismo comportamiento que una alerta real (solo ADMINISTRADOR, con CSRF, idempotentes, evento `MANUAL:<sector>:<hex>` y auditoría `MANUAL_ALERT`), guardados en `manual_alerts` sin enviar comandos ESP-NOW.
+- **API pública preparada:** `GET /api/public/status` devuelve `{"estado":"NORMAL"}` o `{"estado":"ALERTA"}`; no requiere sesión ni expone sectores, coordenadas ni nodos (APK fuera de alcance).
+- **Verificación ejecutada:** `npm test` → **18/18**; `php -l` limpio en los 6 archivos PHP; ingesta en vivo por COM6 con `RECIBIENDO TELEMETRÍA · SERIAL`, filas en `gateway_status`, `telemetry_summaries` y `events`, y `GET /api/public/status` respondiendo `{"estado":"NORMAL"}`. La guía completa de 11 criterios de aceptación está en [`docs/test-serial.md`](docs/test-serial.md).
 
 ## Arquitectura integral y Firmware V3
 
@@ -17,7 +29,7 @@ El sistema completo opera en tres capas desacopladas:
 ```text
 MPU6050 (I2C) -> ESP32 Emisor V3 --[ESP-NOW CCMP, 104 B, ch 6]--> ESP32 Receptor V3 (LEDs/Buzzer + 192.168.4.1)
                                                                           |
-                                                                          | GET /api/estado (cada 250 ms)
+                                                                          | serial USB NDJSON (principal) · GET /api/estado (respaldo)
                                                                           v
                                                               PC / tools/esp32-collector.php
                                                                           |
@@ -61,6 +73,7 @@ MPU6050 (I2C) -> ESP32 Emisor V3 --[ESP-NOW CCMP, 104 B, ch 6]--> ESP32 Receptor
   - `GET /qos.csv` y `GET /historial.csv`: exportación directa en CSV.
   - `GET /api/historial`: historial JSON de los últimos 64 eventos.
   - `GET /mapa-local.json`: extracto cartográfico offline de OpenStreetMap (ODbL 1.0, centro `-17.39779, -66.14954`) servido en gzip desde `mapa_datos.h`.
+- **Salida serial USB (NDJSON):** la UART USB del receptor emite **un objeto JSON por línea** a `115200` baudios con el estado completo (`estado`, `secuencia`, `rssi`, `cambio`, `antiguedadMs`, ejes, etc.) en cada actualización válida. Es el enlace principal del dashboard; contrato en [`docs/serial-ndjson.md`](docs/serial-ndjson.md). `protocolo_v3.h`, el emisor, los LED y el buzzer no se modifican.
 
 Más detalles de instalación y pruebas físicas en [LEEME del Emisor](firmware/SismoAlert_Integral_V3_Emisor/LEEME.md), [LEEME del Receptor](firmware/SismoAlert_Integral_V3_Receptor/LEEME.md) y [atribución cartográfica](firmware/SismoAlert_Integral_V3_Receptor/FUENTE_Y_LICENCIA.txt).
 
@@ -78,7 +91,7 @@ El último comando solicita una contraseña propia sin mostrarla y solo funciona
 
 El servidor escucha HTTPS en loopback, puerto 8443; la CA de desarrollo es `.local/tls/ca.crt`. Instale únicamente ese certificado público en el almacén de confianza del navegador de pruebas. No desactive TLS. La interfaz HTTP del puerto 8080 no acepta API ni credenciales. MySQL no publica puertos al host; su red Docker es interna y solo compartida con la API. La cuenta de ejecución tiene SELECT/INSERT/UPDATE/DELETE, no DDL. La instalación/migración usa una cuenta de operador distinta.
 
-`tools/setup.sh` puede repetirse: conserva secretos, certificados, cuentas e historial; aplica la migración inicial 001 y aplica 002 una sola vez según `schema_migrations`. No borre volúmenes para actualizar. Renueve certificados antes de expirar (90 días para el de desarrollo).
+`tools/setup.sh` puede repetirse: conserva secretos, certificados, cuentas e historial; aplica la migración inicial 001 y aplica 002 y 003 una sola vez según `schema_migrations`. No borre volúmenes para actualizar. Renueve certificados antes de expirar (90 días para el de desarrollo).
 
 ## Inicio rápido con XAMPP (Windows)
 
@@ -118,9 +131,11 @@ Resultados y límites: [reporte de pruebas](docs/test-report.md). Los 30 minutos
 - `backend/`: API, migración, utilidades locales de administración y retención.
 - `deploy/`: TLS, Compose de pruebas/demo y operación del equipo de apoyo.
 - `tests/`: pruebas de dominio, HTTP/roles/MySQL y navegador.
-- `tools/`: instalación, construcción y empaquetado.
+- `tools/`: instalación, construcción, empaquetado, lector serial USB (`serial-reader.ps1`) y recolector (`esp32-collector.php`).
 - `firmware/`: firmware completo **SismoAlert Integral V3** (`SismoAlert_Integral_V3_Emisor/` y `SismoAlert_Integral_V3_Receptor/` con protocolo V3 de 104 bytes, panel embebido y mapa offline) y notas base en `firmware/README.md`.
 - `xampp/`: esquema SQL (`install.sql`) y guía de despliegue en Apache/MariaDB con Windows (`README.md`).
 - `docs/specification.md`: especificación original entregada por el usuario.
+- `docs/serial-ndjson.md`: contrato estable de la salida serial USB del receptor (NDJSON) y estados de conexión.
+- `docs/test-serial.md`: instrucciones de prueba del enlace serial con los 11 criterios de aceptación.
 
-[Contrato API](docs/api-v1.md) · [Instalación y TLS](deploy/local-server.md) · [Copias y restauración](deploy/backup-restore.md) · [Plan de pruebas físicas](docs/test-plan.md)
+[Contrato API](docs/api-v1.md) · [Serial NDJSON](docs/serial-ndjson.md) · [Pruebas del enlace serial](docs/test-serial.md) · [Instalación y TLS](deploy/local-server.md) · [Copias y restauración](deploy/backup-restore.md) · [Plan de pruebas físicas](docs/test-plan.md)

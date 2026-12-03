@@ -1,5 +1,5 @@
 -- Importar una sola vez desde phpMyAdmin.
--- Esquema inicial + índices de backend/migrations/002.sql para instalaciones nuevas.
+-- Esquema inicial + índices de backend/migrations/002.sql + tabla de backend/migrations/003.sql.
 CREATE DATABASE IF NOT EXISTS sismoalert CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 USE sismoalert;
 
@@ -40,4 +40,13 @@ CREATE TABLE IF NOT EXISTS config_versions (sector_id VARCHAR(64) NOT NULL, vers
 CREATE TABLE IF NOT EXISTS audit_logs (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, actor_id BIGINT UNSIGNED NULL,
  sector_id VARCHAR(64) NOT NULL, action VARCHAR(64) NOT NULL, resource VARCHAR(120) NOT NULL, outcome VARCHAR(40) NOT NULL,
  correlation_id CHAR(32) NOT NULL, created_at DATETIME(3) NOT NULL DEFAULT (UTC_TIMESTAMP(3)), INDEX(sector_id,id), INDEX idx_audit_created_at(created_at,id));
-INSERT IGNORE INTO schema_migrations(version) VALUES (1),(2);
+-- Estado de conexión del receptor por USB serial y alerta general manual
+-- (migraciones backend/migrations/003.sql).
+CREATE TABLE IF NOT EXISTS gateway_status (
+ gateway_id VARCHAR(64) PRIMARY KEY, status VARCHAR(40) NOT NULL, port VARCHAR(40) NULL,
+ source VARCHAR(20) NOT NULL, detail VARCHAR(255) NOT NULL,
+ updated_at DATETIME(3) NOT NULL DEFAULT (UTC_TIMESTAMP(3)), FOREIGN KEY(gateway_id) REFERENCES gateways(id));
+CREATE TABLE IF NOT EXISTS manual_alerts (
+ sector_id VARCHAR(64) PRIMARY KEY, active BOOLEAN NOT NULL, event_id VARCHAR(64) NOT NULL,
+ updated_at DATETIME(3) NOT NULL DEFAULT (UTC_TIMESTAMP(3)), FOREIGN KEY(sector_id) REFERENCES sectors(id));
+INSERT IGNORE INTO schema_migrations(version) VALUES (1),(2),(3);

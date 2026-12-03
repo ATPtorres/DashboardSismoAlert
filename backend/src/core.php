@@ -87,6 +87,57 @@ function noExtra(array $data,array $keys): void { if(array_diff(array_keys($data
 function canonical(mixed $v): mixed { if(!is_array($v)) return $v; if(!array_is_list($v)) ksort($v); return array_map('canonical',$v); }
 function contentHash(array $v): string { return hash('sha256',json_encode(canonical($v),JSON_THROW_ON_ERROR|JSON_PRESERVE_ZERO_FRACTION)); }
 
+// Estado de la alerta manual: fila única por sector (tabla manual_alerts), lectura O(1) en cada sondeo.
+function manualAlertState(?array $sectors): array {
+    $fallback=['active'=>false,'sectorId'=>null,'updatedAt'=>null];
+    $where=[]; $params=[];
+    if($sectors!==null) {
+        if(count($sectors)===0) return $fallback;
+        $marks=implode(',',array_fill(0,count($sectors),'?'));
+        $where[]="m.sector_id IN ($marks)"; $params=array_values($sectors);
+    }
+    try {
+        $sql='SELECT m.sector_id,m.active,m.updated_at FROM manual_alerts m '.($where?'WHERE '.implode(' AND ',$where).' ':'').'ORDER BY m.updated_at DESC LIMIT 1';
+        $r=query($sql,$params)->fetch();
+    } catch(Throwable) { return $fallback; }
+    if(!$r||!$r['active']) return $fallback;
+    return ['active'=>true,'sectorId'=>(string)$r['sector_id'],'updatedAt'=>str_replace(' ','T',$r['updated_at']).'Z'];
+}
+function manualAlertFor(string $sector): ?array {
+    try { $r=query('SELECT active,updated_at FROM manual_alerts WHERE sector_id=?',[$sector])->fetch(); }
+    catch(Throwable) { return null; }
+    if(!$r) return null;
+    return ['active'=>(bool)$r['active'],'updatedAt'=>str_replace(' ','T',$r['updated_at']).'Z'];
+}
+// Link reported by the USB serial collector, stored by /internal/v1/ingest/serial-status.
+function serialConnection(): array {
+    $fallback=['status'=>'SIN DISPOSITIVO','port'=>null,'source'=>'SERIAL','detail'=>'Sin reporte del colector serial.','ageMs'=>null];
+    try {
+        $r=query("SELECT s.status,s.port,s.source,s.detail,
+                  GREATEST(0,TIMESTAMPDIFF(MICROSECOND,s.updated_at,UTC_TIMESTAMP(3))/1000) AS age_ms
+                  FROM gateway_status s JOIN gateways g ON g.id=s.gateway_id
+                  WHERE g.active=1 AND g.origin='REAL' ORDER BY s.updated_at DESC LIMIT 1")->fetch();
+    } catch(Throwable) { return $fallback; }
+    if(!$r) return $fallback;
+    return ['status'=>$r['status'],'port'=>$r['port'],'source'=>$r['source'],'detail'=>$r['detail'],'ageMs'=>max(0,(int)$r['age_ms'])];
+}
+// Minimal public status reserved for a future client (APK not implemented).
+function publicStatus(): array {
+    $estado='SIN_ENLACE';
+    try {
+        $r=query("SELECT ts.payload,GREATEST(0,TIMESTAMPDIFF(MICROSECOND,ts.ingested_at,UTC_TIMESTAMP(3))/1000) AS age_ms
+                  FROM telemetry_summaries ts JOIN nodes n ON n.id=ts.node_id JOIN gateways g ON g.id=n.gateway_id
+                  WHERE g.active=1 AND g.origin='REAL' ORDER BY ts.id DESC LIMIT 1")->fetch();
+        if($r) {
+            $p=json_decode($r['payload'],true)?:[];
+            $link=((int)$r['age_ms'])<2500&&($p['link']??false)===true;
+            $raw=(string)($p['detectionState']??'');
+            $estado=!$link?'SIN_ENLACE':match($raw){'NORMAL'=>'NORMAL','ALERTA'=>'ALERTA','REFERENCIA'=>'REFERENCIA','ERROR_SENSOR'=>'ERROR_SENSOR',default=>'SIN_ENLACE'};
+        }
+    } catch(Throwable) {}
+    if(manualAlertState(null)['active']) $estado='ALERTA';
+    return ['estado'=>$estado];
+}
 function publicState(?array $authorizedSectors=null): array {
     $available=false; try { query('SELECT 1'); $available=true; } catch(Throwable) {}
     $nodes=[]; $events=[]; $gateway=null;
@@ -112,6 +163,7 @@ function publicState(?array $authorizedSectors=null): array {
             $nodes[]=[
                 'id'=>(string)$r['public_id'],'bootId'=>(string)$r['node_boot_id'],'sequence'=>(int)$r['sequence'],
                 'lastRxAgeMs'=>$age,'staleAfterMs'=>2500,'linkState'=>$link?'VIGENTE':'SIN_ENLACE',
+                'receivedAtUtc'=>str_replace(' ','T',$r['ingested_at']).'Z',
                 'sensorState'=>$sensorOk?'OK':($raw==='ERROR_SENSOR'?'ERROR_SENSOR':'DESCONOCIDO'),
                 'detectionState'=>$detection,
                 'measurement'=>['valid'=>is_array($axes),'accelerationG'=>is_array($axes)?$axes:null,
@@ -127,9 +179,12 @@ function publicState(?array $authorizedSectors=null): array {
             ORDER BY e.id DESC LIMIT 100",array_values($authorizedSectors))->fetchAll();
         foreach($eventRows as $row) { $event=json_decode($row['payload'],true); if(is_array($event)) $events[]=$event; }
     }
+    $manual=manualAlertState($authorizedSectors);
+    if($authorizedSectors===null) $manual['sectorId']=null;
     return [
         'schemaVersion'=>1,'dataOrigin'=>'REAL','gateway'=>$gateway,'nodes'=>$nodes,
         'receiverConnection'=>$nodes?'DISPONIBLE':'NO_DISPONIBLE',
+        'serialConnection'=>serialConnection(),'manualAlert'=>$manual,
         'message'=>$nodes?'Telemetría REAL recibida desde SismoAlert Integral V3.':'Esperando la primera telemetría del receptor ESP32.',
         'services'=>['identityApi'=>$available?'AVAILABLE':'UNAVAILABLE','database'=>$available?'AVAILABLE':'UNAVAILABLE'],
         'capabilities'=>['configWrite'=>false,'windowMetrics'=>false,'eventHistory'=>$available,'telemetryIngestion'=>true],

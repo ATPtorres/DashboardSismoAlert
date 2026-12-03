@@ -61,3 +61,58 @@ export function drawChart(canvas, points, now) {
     c.stroke();
   }
 }
+
+// Intensidad: magnitud del cambio de aceleración (g) con el umbral de entrada 0.12 g.
+export function drawChangeChart(canvas, points, now, threshold = 0.12) {
+  const {ctx: c, width: w, height: h} = sizeCanvas(canvas);
+  if (w < 40 || h < 40) return;
+  c.clearRect(0, 0, w, h);
+  const left = 43, right = w - 14, top = 14, bottom = h - 24;
+  const visible = points.filter(p => Number.isFinite(p.at) && now - p.at <= 60000);
+  const values = visible.map(p => p.change).filter(Number.isFinite);
+  const max = Math.max(threshold * 1.6, ...values) * 1.15;
+  const xAt = at => right - Math.max(0, now - at) / 60000 * (right - left);
+  const yAt = value => bottom - Math.max(0, Math.min(value, max)) / max * (bottom - top);
+
+  c.font = '10px system-ui';
+  c.fillStyle = '#66748a';
+  c.strokeStyle = '#e7edf5';
+  c.lineWidth = 1;
+  for (let i = 0; i <= 3; i++) {
+    const value = max * (3 - i) / 3;
+    const y = yAt(value);
+    c.beginPath(); c.moveTo(left, y); c.lineTo(right, y); c.stroke();
+    c.fillText(value.toFixed(2), 3, y + 3);
+  }
+  for (let i = 0; i <= 4; i++) {
+    const x = left + (right - left) * i / 4;
+    const label = i === 4 ? 'ahora' : `−${60 - 15 * i}s`;
+    c.fillStyle = '#66748a';
+    c.fillText(label, Math.max(left - 10, x - 13), h - 6);
+  }
+
+  c.save();
+  c.strokeStyle = '#b91c1c';
+  c.setLineDash([5, 4]);
+  const ty = yAt(threshold);
+  c.beginPath(); c.moveTo(left, ty); c.lineTo(right, ty); c.stroke();
+  c.restore();
+  c.fillStyle = '#b91c1c';
+  c.fillText('umbral 0,12 g', left + 6, ty - 5);
+
+  c.strokeStyle = '#798da9';
+  c.fillStyle = '#798da9';
+  c.lineWidth = 1.8;
+  c.lineJoin = 'round';
+  c.lineCap = 'round';
+  c.beginPath();
+  let open = false, previousX = null;
+  for (const point of visible) {
+    if (!Number.isFinite(point.change)) { open = false; previousX = null; continue; }
+    const x = xAt(point.at), y = yAt(point.change);
+    if (previousX !== null && previousX - x > 2500) open = false;
+    if (open) c.lineTo(x, y); else c.moveTo(x, y);
+    open = true; previousX = x;
+  }
+  c.stroke();
+}
