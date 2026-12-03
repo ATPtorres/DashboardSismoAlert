@@ -119,14 +119,14 @@ void emitirSerialNDJSON(){
     "\"antiguedadMs\":%lu,"
     "\"origen\":\"SENSOR\",\"nodo\":1,\"arranque\":%lu,\"tiempoEmisorMs\":%lu,\"enlace\":%s,\"sensorOK\":%s,\"referenciaLista\":%s,"
     "\"ax\":%.6f,\"ay\":%.6f,\"az\":%.6f,\"gx\":%.6f,\"gy\":%.6f,\"gz\":%.6f,"
-    "\"confirmado\":%lu,\"sinAck\":%s,\"latitud\":%.7f,\"longitud\":%.7f}",
+    "\"confirmado\":%lu,\"sinAck\":%s,\"latitud\":%.7f,\"longitud\":%.7f,\"radioReferenciaM\":%lu}",
     estadoActual(),(unsigned long)ultimo.evento,ultimo.cambio,(unsigned long)ultimo.secuencia,
     (int)ultimoRSSI,(unsigned long)millis(),(unsigned long)(hayDatos?millis()-llegadaUltima:0),
     (unsigned long)bootTx,(unsigned long)ultimo.tiempoMs,
     enlace?"true":"false",sensor?"true":"false",(sensor&&ultimo.estado!=REFERENCIA)?"true":"false",
     ultimo.ax,ultimo.ay,ultimo.az,ultimo.gx,ultimo.gy,ultimo.gz,
     (unsigned long)ultimo.confirmado,(ultimo.flags&EVENTO_SIN_ACK)?"true":"false",
-    ultimo.latitudE7/1e7,ultimo.longitudE7/1e7);
+    ultimo.latitudE7/1e7,ultimo.longitudE7/1e7,(unsigned long)ultimo.radioM);
   Serial.println(b);
 }
 String estadoJson(){

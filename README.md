@@ -22,6 +22,14 @@ Todo lo siguiente está implementado y verificado en equipo real (ESP32 + XAMPP/
 - **API pública preparada:** `GET /api/public/status` devuelve `{"estado":"NORMAL"}` o `{"estado":"ALERTA"}`; no requiere sesión ni expone sectores, coordenadas ni nodos (APK fuera de alcance).
 - **Verificación ejecutada:** `npm test` → **18/18**; `php -l` limpio en los 6 archivos PHP; ingesta en vivo por COM6 con `RECIBIENDO TELEMETRÍA · SERIAL`, filas en `gateway_status`, `telemetry_summaries` y `events`, y `GET /api/public/status` respondiendo `{"estado":"NORMAL"}`. La guía completa de 11 criterios de aceptación está en [`docs/test-serial.md`](docs/test-serial.md).
 
+### Correcciones aplicadas en esta revisión obligatoria
+
+1. **Login como pantalla inicial:** sin sesión válida el body del panel lleva clase `unauthenticated` y el dashboard solo renderiza la vista de login (barra lateral, panel, gráficas, mapas y alertas ocultos); el poller deja de pedirlos. Sesión, cierre y rutas privadas protegidas.
+2. **Aviso informativo:** el bloque «Monitor experimental de vibraciones. No predice terremotos ni sustituye las alertas oficiales» fue eliminado de la interfaz (frontend y backend por su origen; no existía en backend operativo).
+3. **Alerta general manual:** corregido el `TypeError` en `query(...,[$node['id']])` (parámetro entero en vez de array) que devolvía `500 No se pudo completar la operación`; ahora ACTIVAR/FINALIZAR responden bien y la API pública refleja la alerta.
+4. **Ubicación del nodo:** la NDJSON del receptor y el snapshot del colector incluyen `radioReferenciaM`; el mapa dibuja el marcador con coordenadas y radio, y expone un error claro si faltan coordenadas.
+5. **Gráficas:** se corrigió el hueco por saltos de secuencia con muestreo cada 500 ms (0,25 s de telemetría), lo que rompía la línea en tramos de un punto; ahora la línea es continua, se desplaza y muestra muestras reales.
+
 ## Arquitectura integral y Firmware V3
 
 El sistema completo opera en tres capas desacopladas:

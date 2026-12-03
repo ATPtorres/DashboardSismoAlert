@@ -1,5 +1,5 @@
 import {Api, Poller} from './api/client.js';
-import {validateSnapshot, deriveState, labels, Timeline, validLocation} from './domain/state.js';
+import {validateSnapshot, deriveState, labels, Timeline, validLocation, locationRadius} from './domain/state.js';
 import {EventStore} from './domain/events.js';
 import {drawChart, drawChangeChart} from './ui/chart.js';
 import {LocalMap} from './ui/map.js';
@@ -9,12 +9,24 @@ const api=new Api();
 let user=null,snapshot=null,receivedAt=0,receiver=false,demo=null,demoAllowed=false,paused=false,pauseAt=0,timeline=new Timeline(),events=new EventStore(),configVersion=0,historyCursor='0',nextCursor=null,auditCursor='0',lastError='',previousGateway=null;
 const map=new LocalMap($('#map'),$('#map-message'),$('#map-attribution'));map.load();
 function feedback(message,error=true){const box=$('#feedback');box.textContent=message;box.hidden=!message;box.classList.toggle('error',error);}
+// Puerta de autenticación: sin sesión válida el navegador solo ve el login.
+// La clase 'unauthenticated' la aplica/retira el CSS de web/styles/app.css.
+function applyAuthGate(){
+  const authed=!!user;
+  document.body.classList.toggle('unauthenticated',!authed);
+  if(!authed){
+    poller.stop();
+    if(!demo){snapshot=null;receiver=false;timeline=new Timeline();events=new EventStore();renderEvents();}
+  }
+  return authed;
+}
 function empty(el,title,detail){const box=document.createElement('div');box.className='empty-events';const strong=document.createElement('strong');strong.textContent=title;box.append(strong,document.createTextNode(detail));el.replaceChildren(box);}
 function clearPrivate(){user=null;api.csrf=null;if(!demo){snapshot=null;receiver=false;timeline=new Timeline();events=new EventStore();renderEvents();}for(const id of ['#users-list','#history-results','#history-summary','#diagnostic-output','#audit-results','#published-notices'])$(id).replaceChildren();$('#config-form').reset();configVersion=0;updateAccount();}
-async function request(path,options){try{return await api.request(path,options)}catch(e){if([401,503].includes(e.status)){clearPrivate();if(!['panel','eventos','ayuda','cuenta'].includes(location.hash.slice(2)))location.hash='/cuenta';}throw e;}}
+async function request(path,options){try{return await api.request(path,options)}catch(e){if(e.status===401){clearPrivate();applyAuthGate();if(location.hash.slice(2)!=='cuenta')location.hash='/cuenta';}throw e;}}
 function updateAccount(){
   $$('[data-admin]').forEach(el=>el.hidden=user?.role!=='ADMINISTRADOR');
   text('#account-button',user?user.username+' →':'Acceder →');
+  text('#account-title',user?'Tu cuenta':'Iniciar sesión');
   $('#login-form').hidden=!!user;$('#profile-card').hidden=!user;
   if(user){text('#profile-name',user.username);text('#profile-role',`${user.role} · Sectores: ${user.sectors.join(', ')}`);}
   $$('.sector-select').forEach(select=>{const old=select.value;select.replaceChildren(...(user?.sectors??[]).map(s=>{const o=document.createElement('option');o.value=s;o.textContent=s;return o}));if(user?.sectors.includes(old))select.value=old;});
@@ -108,16 +120,19 @@ function render(){
   for(const axis of ['x','y','z'])text('#axis-'+axis,state.axes?state.axes[axis].toFixed(3):'—');
   const metrics=snapshot?.capabilities?.windowMetrics&&state.axes&&n?.measurement?.windowMs&&n?.calibration?.profileId;
   text('#rms',metrics?`${Number.isFinite(n.measurement.rmsG)?n.measurement.rmsG.toFixed(3):'—'} / ${Number.isFinite(n.measurement.peakG)?n.measurement.peakG.toFixed(3):'—'}`:'— / —');
-  $('#chart-empty').hidden=timeline.points.some(p=>p.axes);text('#chart-status',paused?'PAUSADA':timeline.points.some(p=>p.axes)?`60 s · ${demo?'SIMULADO':'REAL'}`:'Sin muestras');
+  const liveSamples=timeline.points.filter(p=>p.axes).length;
+  $('#chart-empty').hidden=timeline.points.some(p=>p.axes);text('#chart-status',paused?'PAUSADA':timeline.points.some(p=>p.axes)?`60 s · ${liveSamples} muestras · ${demo?'SIMULADO':'REAL'}`:'Sin muestras');
   drawChart($('#chart'),timeline.points,paused?pauseAt:now);
   const hasChange=timeline.points.some(p=>Number.isFinite(p.change));
   $('#change-empty').hidden=hasChange;
-  text('#change-status',paused?'PAUSADA':hasChange?`60 s · ${demo?'SIMULADO':'REAL'}`:'Sin muestras');
+  text('#change-status',paused?'PAUSADA':hasChange?`60 s · ${timeline.points.filter(p=>Number.isFinite(p.change)).length} muestras · ${demo?'SIMULADO':'REAL'}`:'Sin muestras');
   drawChangeChart($('#chart-change'),timeline.points,paused?pauseAt:now);
-  const loc=n?.location;map.setLocation(loc);
-  text('#location-name',validLocation(loc)?(demo?'Nodo simulado 1':'Ubicación publicada'):'Ubicación no disponible');
-  text('#coordinates',validLocation(loc)?`${loc.latitude.toFixed(5)}, ${loc.longitude.toFixed(5)}`:'No se han recibido coordenadas.');
-  text('#location-note',`${state.link==='SIN_ENLACE'?'Última posición conocida. ':''}Posición configurada, no GPS. ${loc?.physicalInstallationVerified?'Instalación reportada por el dispositivo.':'Instalación no verificada.'}`);
+  const loc=n?.location,locOk=validLocation(loc),radius=locationRadius(loc);
+  map.setLocation(loc);
+  $('#coordinates').classList.toggle('coordinates-error',!locOk);
+  text('#location-name',locOk?(demo?'Nodo simulado 1':'Nodo 1 · posición publicada'):'Ubicación no válida');
+  text('#coordinates',locOk?`${loc.latitude.toFixed(5)}, ${loc.longitude.toFixed(5)}${radius?` · radio ${Math.round(radius)} m`:''}`:'Coordenadas ausentes o fuera de rango en la telemetría.');
+  text('#location-note',!locOk?'Sin coordenadas válidas: revisa la emisión del receptor (latitud / longitud).':`${state.link==='SIN_ENLACE'?'Última posición conocida. ':''}Radio de referencia ${radius?Math.round(radius)+' m':'no informado por el firmware'} · posición configurada, no GPS. ${loc?.physicalInstallationVerified?'Instalación reportada por el dispositivo.':'Instalación no verificada.'}`);
   const showAlert=events.active||manualActive;
   $('#active-alert').hidden=!showAlert;
   if(manualActive){text('#alert-title','ALERTA GENERAL ACTIVA');text('#alert-detail','Activada por el administrador. Se registra en el historial y en la API pública de estado. Cerrar solo la oculta en esta pantalla.');}
@@ -126,6 +141,8 @@ function render(){
 const titles={panel:'Vista general',eventos:'Avisos recientes',simulacion:'Simulación',cuenta:'Mi cuenta',diagnostico:'Diagnóstico',historial:'Historial',cuentas:'Cuentas',configuracion:'Configuración',auditoria:'Auditoría',ayuda:'Acerca del sistema'};
 async function route(){
   let page=location.hash.slice(2)||'panel';if(!titles[page])page='panel';
+  // Sin sesión solo existe la pantalla de login: nunca se renderiza monitoreo.
+  if(!user){page='cuenta';$$('[data-view]').forEach(el=>el.hidden=el.dataset.view!=='cuenta');text('#page-title','Iniciar sesión');return;}
   if(['diagnostico','historial','cuentas','configuracion','auditoria'].includes(page)&&user?.role!=='ADMINISTRADOR'){page='cuenta';feedback('Acceso de administrador requerido.');}
   if(page==='simulacion'&&!demoAllowed){page='panel';feedback('La simulación está desactivada en esta instalación.');location.hash='/panel';}
   $$('[data-view]').forEach(el=>el.hidden=el.dataset.view!==page);$$('[data-page]').forEach(el=>el.classList.toggle('active',el.dataset.page===page));text('#page-title',titles[page]);
@@ -133,8 +150,8 @@ async function route(){
 }
 function bind(id,event,handler){$(id).addEventListener(event,async e=>{try{await handler(e)}catch(error){feedback(error.message)}});}
 bind('#account-button','click',()=>location.hash='/cuenta');
-bind('#login-form','submit',async e=>{e.preventDefault();const body=Object.fromEntries(new FormData(e.target));const r=await request('/api/v1/session',{method:'POST',body});api.csrf=r.csrfToken;user=r.user;e.target.reset();updateAccount();feedback('');location.hash='/panel';});
-bind('#logout','click',async()=>{await request('/api/v1/session',{method:'DELETE'});clearPrivate();snapshot=null;timeline=new Timeline();events=new EventStore();renderEvents();location.hash='/panel';});
+bind('#login-form','submit',async e=>{e.preventDefault();const body=Object.fromEntries(new FormData(e.target));const r=await request('/api/v1/session',{method:'POST',body});api.csrf=r.csrfToken;user=r.user;e.target.reset();applyAuthGate();updateAccount();feedback('');const before=location.hash;location.hash='/panel';if(before===location.hash)await route();poller.start();});
+bind('#logout','click',async()=>{await request('/api/v1/session',{method:'DELETE'});clearPrivate();applyAuthGate();renderEvents();feedback('Sesión cerrada.',false);const before=location.hash;location.hash='/cuenta';if(before===location.hash)await route();});
 bind('#password-form','submit',async e=>{e.preventDefault();await request('/api/v1/me/password',{method:'POST',body:Object.fromEntries(new FormData(e.target))});e.target.reset();clearPrivate();feedback('Contraseña actualizada. Vuelva a iniciar sesión.',false);});
 bind('#dismiss-alert','click',()=>{events.dismiss();render();});
 async function setManualAlert(action){
@@ -201,5 +218,5 @@ async function loadAudit(){const r=await request('/api/v1/audit?'+new URLSearchP
 bind('#audit-load','click',async()=>{auditCursor='0';await loadAudit()});bind('#audit-next','click',async()=>{auditCursor=auditNext;await loadAudit()});
 window.addEventListener('hashchange',route);window.addEventListener('resize',()=>{render();map.draw()});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){receiver=false;timeline.gap(performance.now());render();}});
-async function boot(){try{const r=await api.request('/api/v1/me');user=r.user;api.csrf=r.csrfToken;}catch{}updateAccount();renderEvents();await route();poller.start();setInterval(render,500);}
+async function boot(){try{const r=await api.request('/api/v1/me');user=r.user;api.csrf=r.csrfToken;}catch{}const authed=applyAuthGate();updateAccount();renderEvents();await route();if(authed)poller.start();setInterval(render,500);}
 boot();

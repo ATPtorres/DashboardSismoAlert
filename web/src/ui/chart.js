@@ -19,7 +19,9 @@ export function drawChart(canvas, points, now) {
   const left = 43, right = w - 14, top = 18, bottom = h - 29;
   const visible = points.filter(p => Number.isFinite(p.at) && now - p.at <= 60000);
   const values = visible.flatMap(p => p.axes ? ['x','y','z'].map(a => p.axes[a]).filter(Number.isFinite) : []);
-  const amplitude = Math.max(1, ...values.map(v => Math.abs(v))) * 1.12;
+  // Escala simétrica alrededor de 0, con un suelo bajo: con el acelerómetro en reposo la
+  // variación real es de milésimas de g y un rango fijo de ±1 g dejaba la línea inmóvil.
+  const amplitude = Math.max(0.05, ...values.map(v => Math.abs(v))) * 1.12;
   const min = -amplitude, max = amplitude, range = max - min;
   const xAt = at => right - Math.max(0, now - at) / 60000 * (right - left);
   const yAt = value => bottom - (value - min) / range * (bottom - top);
@@ -70,7 +72,11 @@ export function drawChangeChart(canvas, points, now, threshold = 0.12) {
   const left = 43, right = w - 14, top = 14, bottom = h - 24;
   const visible = points.filter(p => Number.isFinite(p.at) && now - p.at <= 60000);
   const values = visible.map(p => p.change).filter(Number.isFinite);
-  const max = Math.max(threshold * 1.6, ...values) * 1.15;
+  // Escala según la señal recibida: en reposo el cambio real es de milésimas de g y una
+  // escala fija en el umbral dejaba la curva aplastada contra el eje.
+  const dataMax = Math.max(0, ...values);
+  const max = Math.max(dataMax * 1.25, 0.02);
+  const thresholdVisible = threshold <= max;
   const xAt = at => right - Math.max(0, now - at) / 60000 * (right - left);
   const yAt = value => bottom - Math.max(0, Math.min(value, max)) / max * (bottom - top);
 
@@ -94,11 +100,12 @@ export function drawChangeChart(canvas, points, now, threshold = 0.12) {
   c.save();
   c.strokeStyle = '#b91c1c';
   c.setLineDash([5, 4]);
-  const ty = yAt(threshold);
+  const ty = thresholdVisible ? yAt(threshold) : top;
   c.beginPath(); c.moveTo(left, ty); c.lineTo(right, ty); c.stroke();
   c.restore();
   c.fillStyle = '#b91c1c';
-  c.fillText('umbral 0,12 g', left + 6, ty - 5);
+  const thresholdLabel = 'umbral '+threshold.toFixed(2).replace('.', ',')+' g';
+  c.fillText(thresholdVisible ? thresholdLabel : thresholdLabel+' ↑ fuera de escala', left + 6, thresholdVisible ? ty - 5 : ty + 11);
 
   c.strokeStyle = '#798da9';
   c.fillStyle = '#798da9';

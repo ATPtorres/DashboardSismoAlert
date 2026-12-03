@@ -3,8 +3,9 @@ declare(strict_types=1);
 function validateLocation(mixed $loc): void {
     if($loc===null) return;
     if(!is_array($loc)||array_is_list($loc)) fail(400,'INVALID_LOCATION','Ubicación inválida.');
-    noExtra($loc,['latitude','longitude','source','physicalInstallationVerified']);
+    noExtra($loc,['latitude','longitude','radiusM','source','physicalInstallationVerified']);
     foreach(['latitude'=>90,'longitude'=>180] as $key=>$max) if(!isset($loc[$key])||!is_numeric($loc[$key])||!is_finite((float)$loc[$key])||abs((float)$loc[$key])>$max) fail(400,'INVALID_LOCATION','Coordenadas inválidas.');
+    if(array_key_exists('radiusM',$loc)&&$loc['radiusM']!==null&&(!is_numeric($loc['radiusM'])||!is_finite((float)$loc['radiusM'])||(float)$loc['radiusM']<=0||(float)$loc['radiusM']>1000000)) fail(400,'INVALID_LOCATION','Radio de referencia inválido.');
     textField($loc['source']??null);
     if(!is_bool($loc['physicalInstallationVerified']??null)) fail(400,'INVALID_LOCATION','Verificación de ubicación requerida.');
 }

@@ -142,7 +142,7 @@ try {
             if(!$gw) fail(409,'GATEWAY_UNAVAILABLE','No hay receptor aprovisionado para este sector.');
             $node=query('SELECT id,public_id FROM nodes WHERE gateway_id=? ORDER BY id LIMIT 1',[$gw['id']])->fetch();
             if(!$node) fail(409,'NODE_UNAVAILABLE','No hay nodo aprovisionado para este sector.');
-            $seq=(int)query('SELECT COALESCE(MAX(sequence),0) FROM events WHERE node_id=?',$node['id'])->fetchColumn();
+            $seq=(int)query('SELECT COALESCE(MAX(sequence),0) FROM events WHERE node_id=?',[$node['id']])->fetchColumn();
             $id='MANUAL:'.$s.':'.bin2hex(random_bytes(6));
             $payload=['id'=>$id,'nodeId'=>(string)$node['public_id'],'nodeBootId'=>'manual','sequence'=>$seq+1,
                 'type'=>$action==='ACTIVAR'?'ANOMALIA':'NORMAL','origin'=>'REAL','drill'=>false,
@@ -161,4 +161,4 @@ try {
     fail(404,'NOT_FOUND','Ruta no disponible.');
 } catch(ApiError $e) { reply(['error'=>['code'=>$e->errorCode,'message'=>$e->getMessage()]],$e->status); }
 catch(PDOException $e) { error_log('Database operation unavailable: '.$e->getCode()); reply(['error'=>['code'=>'DATA_UNAVAILABLE','message'=>'Servicio de datos no disponible.']],503); }
-catch(Throwable $e) { error_log('API failure: '.get_class($e)); reply(['error'=>['code'=>'INTERNAL_ERROR','message'=>'No se pudo completar la operación.']],500); }
+catch(Throwable $e) { error_log('API failure: '.get_class($e).' '.$e->getMessage().' @'.$e->getFile().':'.$e->getLine()); reply(['error'=>['code'=>'INTERNAL_ERROR','message'=>'No se pudo completar la operación.']],500); }

@@ -78,7 +78,10 @@ function locationSnapshot(array $state): ?array {
     $lat = numberValue($state, 'latitud', -90, 90);
     $lon = numberValue($state, 'longitud', -180, 180);
     if ($lat === null || $lon === null) return null;
-    return ['latitude'=>$lat, 'longitude'=>$lon, 'source'=>'FIRMWARE_CONFIG', 'physicalInstallationVerified'=>false];
+    // radioReferenciaM llega en la telemetría (NDJSON del receptor y /api/estado).
+    $radius = $state['radioReferenciaM'] ?? null;
+    $radius = is_numeric($radius) && is_finite((float)$radius) && (float)$radius > 0 && (float)$radius <= 1000000 ? (float)$radius : null;
+    return ['latitude'=>$lat, 'longitude'=>$lon, 'radiusM'=>$radius, 'source'=>'FIRMWARE_CONFIG', 'physicalInstallationVerified'=>false];
 }
 
 function eventType(string $state): ?string {

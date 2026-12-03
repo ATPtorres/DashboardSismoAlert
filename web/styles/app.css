@@ -64,3 +64,24 @@
 .measurements .note small{display:block;margin:7px 0 0;font-size:8px}
 @media(min-width:1600px){.chart-wrap-sub{height:190px}}
 @media(max-width:560px){.measurements{grid-template-columns:1fr 1fr}.measurements>div{border-right:0}.serial-line small{margin-left:0;width:100%}.manual-alert-actions{width:100%}.manual-alert-actions .button{flex:1}}
+
+/* ===== Puerta de autenticación (login como pantalla inicial) =====
+   Sin sesión válida solo se muestra el login: ni barra lateral, ni telemetría,
+   ni gráficas, ni mapas, ni avisos. La clase la pone web/src/main.js. */
+body.unauthenticated .sidebar,
+body.unauthenticated .topbar,
+body.unauthenticated main>section:not([data-view="cuenta"]),
+body.unauthenticated main>.banner.demo,
+body.unauthenticated main>#published-notices,
+body.unauthenticated main>footer{display:none!important}
+body.unauthenticated .shell{margin-left:0;min-height:100vh}
+body.unauthenticated main{display:block;max-width:460px;margin:0 auto;padding:56px 20px 40px}
+body.unauthenticated .account-grid{grid-template-columns:1fr;gap:0}
+body.unauthenticated .account-grid>*:not(#login-form){display:none!important}
+body.unauthenticated #login-form{box-shadow:0 18px 44px rgba(17,24,39,.10)}
+body.unauthenticated #login-form h2{display:none}
+body.unauthenticated #account-title{margin-bottom:6px}
+
+/* ===== Ubicación del nodo: siempre hay respuesta, nunca huecos ===== */
+.map-message.error{color:var(--red);border-color:#f0c7c7;background:#fdf3f3f2;font-weight:600}
+.map-caption .coordinates-error{color:var(--red);font-weight:600}
