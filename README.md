@@ -8,7 +8,61 @@ Panel local de vibraciones en español, sin dependencias de red en el navegador.
 
 Implementados y probados: frontend adaptable, estados independientes y caducidad, demostración explícita, sesiones HTTPS, cuentas/sectores/revocación, protección concurrente del último administrador, configuración versionada, auditoría, historial con filtros por tipo/fecha y exportación CSV/JSON, gráficas de escala adaptativa, ingesta transaccional e idempotente, índices de retención y auditoría de bajo volumen, copias/restauración de prueba y empaquetado de recursos estáticos.
 
-**Integración de hardware V3:** el adaptador de esta rama está preparado para el firmware externo SismoAlert Integral V3. El usuario confirma que el emisor, el receptor y la comunicación ESP-NOW ya fueron validados físicamente. El repositorio no copia ni modifica esos sketches: un recolector PHP en el PC consulta `http://192.168.4.1/api/estado`, registra secuencias reales en MySQL y alimenta el dashboard autenticado. El panel web que ya sirve el receptor permanece independiente. La ejecución real todavía requiere aprovisionar el token local, configurar XAMPP y mantener el recolector activo. Véase [guía XAMPP + ESP32](xampp/README.md) y [notas de integración](docs/integration-notes.md).
+**Integración de hardware V3:** el repositorio ahora incluye el firmware completo de la pareja **SismoAlert Integral V3** dentro de `firmware/` (`SismoAlert_Integral_V3_Emisor` y `SismoAlert_Integral_V3_Receptor`), junto con su protocolo binario compartido (`protocolo_v3.h`) y recursos embebidos. El emisor y el receptor ya fueron validados físicamente por el usuario sobre ESP32 con comunicación ESP-NOW cifrada. En paralelo, el recolector PHP en el PC (`tools/esp32-collector.php`) consulta `http://192.168.4.1/api/estado`, registra secuencias y eventos reales en MySQL/MariaDB y alimenta el dashboard autenticado. El panel web embebido del receptor y su señalización física permanecen autónomos e independientes. Para la ejecución integrada con el dashboard local se requiere aprovisionar el token en el equipo (`tools/provision-esp32.ps1`), configurar XAMPP o Docker y mantener el recolector activo. Véase [guía XAMPP + ESP32](xampp/README.md) y [notas de integración](docs/integration-notes.md).
+
+## Arquitectura integral y Firmware V3
+
+El sistema completo opera en tres capas desacopladas:
+
+```text
+MPU6050 (I2C) -> ESP32 Emisor V3 --[ESP-NOW CCMP, 104 B, ch 6]--> ESP32 Receptor V3 (LEDs/Buzzer + 192.168.4.1)
+                                                                          |
+                                                                          | GET /api/estado (cada 250 ms)
+                                                                          v
+                                                              PC / tools/esp32-collector.php
+                                                                          |
+                                                                          | POST /internal/v1/ingest/* (Bearer token)
+                                                                          v
+                                                         Backend PHP + MySQL/MariaDB -> Dashboard web/
+```
+
+### 1. Emisor (`firmware/SismoAlert_Integral_V3_Emisor`)
+- **Plataforma y compilación:** ESP32 (`ESP32 Dev Module`, core Espressif `3.3.12`).
+- **Sensor y bus I2C:** MPU6050 en dirección `0x68` (`SDA = GPIO 21`, `SCL = GPIO 22`, reloj `100 kHz`, timeout `50 ms`), leyendo aceleración (±2 g, `16384 LSB/g`) y giroscopio (±250 °/s, `131 LSB/°/s`).
+- **Referencia y detección en borde (`Detector`):**
+  - Calibración inicial con **40 muestras estables** (desviación estándar ≤ `0.02 g` en aceleración y ≤ `3.0 °/s` en giroscopio) para fijar la línea base de 6 ejes.
+  - Cálculo de magnitud de cambio en aceleración (`cambio = sqrt(dx² + dy² + dz²)`): entra a `ALERTA` con `cambio >= 0.12 g` durante 2 muestras consecutivas y retorna a `NORMAL` con `cambio <= 0.06 g` durante 8 muestras consecutivas.
+  - **Diagnóstico remoto del sensor:** si falla `WHO_AM_I` (`0x75 != 0x68`) o la lectura I2C, cambia a `ERROR_SENSOR`, incrementa `erroresI2C`, mantiene activo el enlace ESP-NOW e intenta recuperar el MPU6050 cada `5000 ms`.
+- **Telemetría y eventos confiables:** envía paquetes `DATO` cada `250 ms` (`PERIODO_MS`). Los cambios de estado generan paquetes `EVENTO` en una cola de 8 entradas (hasta 4 intentos separados por `400 ms`, caducidad a `2000 ms`) que esperan `ACK` de aplicación del receptor.
+- **Ubicación persistida:** guarda una sola vez en NVS (`Preferences` namespace `sa_geo_v2`) las coordenadas de demostración (`nodo = 1`, `lat = -17.39779`, `lon = -66.14954`, `radio = 100 m`). No representa GPS en tiempo real.
+
+### 2. Protocolo V3 y enlace radio (`protocolo_v3.h` y `claves_enlace.h`)
+- **Transporte:** ESP-NOW cifrado con CCMP (`PMK_ENLACE` y `LMK_ENLACE` de 16 bytes) en el **canal 6**, con direcciones MAC emparejadas. *Nota de seguridad: no publicar ni exponer las claves reales de `claves_enlace.h` en documentación pública.*
+- **Estructura `Paquete` (104 bytes):** firma `0x5349534D`, `version = 3`, validación estricta de rangos en recepción (`validar()`).
+- **Tipos de mensaje (`Tipo`):** `DATO (1)`, `EVENTO (2)`, `ACK (3)`, `INICIAR_QOS (4)`.
+- **Estados (`EstadoSensor`):** `REFERENCIA (0)`, `NORMAL (1)`, `ALERTA (2)`, `ERROR_SENSOR (3)` (el receptor añade `INICIANDO` y `SIN_ENLACE` cuando vence `VIGENCIA_MS = 2500 ms`).
+- **Banderas (`flags`):** `Q_ACTIVA (1)`, `Q_TERMINADA (2)`, `EVENTO_SIN_ACK (4)`.
+
+### 3. Receptor (`firmware/SismoAlert_Integral_V3_Receptor`)
+- **Red y servidor local:** ESP32 en modo `WIFI_AP_STA` (canal 6), SoftAP `SismoAlert_Offline` (clave `SismoAlert2026`), IP `192.168.4.1/24` y servidor HTTP en puerto `80`.
+- **Señalización física autónoma:**
+  - LED verde (`GPIO 25`): fijo en `NORMAL`, parpadeo cada `250 ms` en `REFERENCIA`.
+  - LED rojo (`GPIO 26`): fijo en `ALERTA`, parpadeo cada `500 ms` en `SIN_ENLACE`, `ERROR_SENSOR` o `INICIANDO`.
+  - Buzzer (`GPIO 33`): pulso de `150 ms` cada `1000 ms` en `ALERTA`.
+- **Procesamiento y deduplicación:** cola de recepción de 48 tramas, conteo de descartes, control por identificador de arranque del emisor (`bootTx`) y `secuencia`, y cola de hasta 16 respuestas `ACK`.
+- **Pruebas QoS desde el panel:** ejecuta ráfagas de **300 solicitudes** (`Q_TOTAL = 300`, ~75 s + 3 s de cierre, timeout de 120 s) midiendo paquetes únicos, duplicados, descartes, errores I2C, PDR (%) y RSSI (medio, mínimo, máximo), además de listar índices faltantes.
+- **Persistencia en NVS (`sa_v3_log`):**
+  - Anillo de **64 eventos** (`INICIO_RECEPTOR`, `CAMBIO_ESTADO`, `ARRANQUE_EMISOR`, `EVENTO_RECIBIDO`, `QOS_INICIO`, `QOS_FIN`, `QOS_INCOMPLETA`, `ERROR_LOCAL_ACK`), guardado cada 30 s cuando hay cambios.
+  - Último resultado completo de prueba QoS (`ResultadoGuardado`), restaurado al reiniciar.
+- **Endpoints HTTP embebidos en el receptor (`192.168.4.1`):**
+  - `GET /`: Panel Integral V3 (`pagina_web.h`), con gráfica local de hasta 240 muestras.
+  - `GET /api/estado`: telemetría actual en JSON (estado, ejes `ax..gz`, `cambio`, RSSI, contadores de eventos/ACK y últimos 8 `puntos`).
+  - `GET /api/qos` y `POST /api/qos/iniciar`: consulta e inicio de la prueba QoS de 300 mensajes.
+  - `GET /qos.csv` y `GET /historial.csv`: exportación directa en CSV.
+  - `GET /api/historial`: historial JSON de los últimos 64 eventos.
+  - `GET /mapa-local.json`: extracto cartográfico offline de OpenStreetMap (ODbL 1.0, centro `-17.39779, -66.14954`) servido en gzip desde `mapa_datos.h`.
+
+Más detalles de instalación y pruebas físicas en [LEEME del Emisor](firmware/SismoAlert_Integral_V3_Emisor/LEEME.md), [LEEME del Receptor](firmware/SismoAlert_Integral_V3_Receptor/LEEME.md) y [atribución cartográfica](firmware/SismoAlert_Integral_V3_Receptor/FUENTE_Y_LICENCIA.txt).
 
 ## Inicio local
 
@@ -65,7 +119,8 @@ Resultados y límites: [reporte de pruebas](docs/test-report.md). Los 30 minutos
 - `deploy/`: TLS, Compose de pruebas/demo y operación del equipo de apoyo.
 - `tests/`: pruebas de dominio, HTTP/roles/MySQL y navegador.
 - `tools/`: instalación, construcción y empaquetado.
-- `firmware/`: requisitos de integración; los sketches V3 se mantienen en el proyecto de firmware del usuario.
+- `firmware/`: firmware completo **SismoAlert Integral V3** (`SismoAlert_Integral_V3_Emisor/` y `SismoAlert_Integral_V3_Receptor/` con protocolo V3 de 104 bytes, panel embebido y mapa offline) y notas base en `firmware/README.md`.
+- `xampp/`: esquema SQL (`install.sql`) y guía de despliegue en Apache/MariaDB con Windows (`README.md`).
 - `docs/specification.md`: especificación original entregada por el usuario.
 
 [Contrato API](docs/api-v1.md) · [Instalación y TLS](deploy/local-server.md) · [Copias y restauración](deploy/backup-restore.md) · [Plan de pruebas físicas](docs/test-plan.md)

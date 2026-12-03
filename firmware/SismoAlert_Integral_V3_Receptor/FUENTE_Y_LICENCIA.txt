@@ -1,0 +1,12 @@
+Cartografía local de demostración de SismoAlert
+
+Datos: © OpenStreetMap contributors, https://www.openstreetmap.org/copyright
+Licencia de datos: Open Database License (ODbL) 1.0, https://opendatacommons.org/licenses/odbl/1-0/
+Fuente del extracto: https://api.openstreetmap.org/api/0.6/map?bbox=-66.15554,-17.40379,-66.14354,-17.39179
+
+mapa_local.json es el extracto derivado distribuido, disponible también en /mapa-local.json del receptor. Geometrías recortadas y redondeadas a 0,1 m sobre una proyección local aproximada, centro -17.39779,-66.14954. Contiene calles, edificios seleccionados, parques y agua. No se afirma precisión topográfica ni actualización automática. Los datos de este archivo se ofrecen bajo ODbL 1.0. La atribución está visible en el panel.
+
+La cartografía se sirve comprimida desde mapa_datos.h; no se descargan teselas ni se solicitan mapas externos al operar el receptor.
+
+Instalación: abrir SismoAlert_Integral_V3_Receptor.ino con mapa_datos.h en la misma carpeta. Emisor compatible: SismoAlert_Integral_V3_Emisor, protocolo versión 3 de 104 bytes.
+
