@@ -1,12 +1,14 @@
 # SismoAlert Offline
 
-Panel local de vibraciones en español, sin dependencias de red en el navegador. HTML/CSS/JavaScript modular y Canvas; API PHP 8.4.14/PDO; MySQL 8.4.7/InnoDB. Dos roles: **USUARIO** y **ADMINISTRADOR**, con autorización efectiva por sector.
+Panel local de vibraciones en español, sin dependencias de red en el navegador. HTML/CSS/JavaScript modular y Canvas; API PHP 8.4.14/PDO; MySQL 8.4.7/InnoDB. Dos roles: **USUARIO** y **ADMINISTRADOR**, con autorización efectiva por sector. Incluye además una **app Android (Flutter)** en `mobile/` que consume únicamente `GET /api/public/status`.
 
 > Monitor experimental de vibraciones. No predice terremotos ni sustituye las alertas oficiales.
 
 ## Estado de la entrega
 
 Implementados y probados: frontend adaptable, estados independientes y caducidad, demostración explícita, sesiones HTTPS, cuentas/sectores/revocación, protección concurrente del último administrador, configuración versionada, auditoría, historial con filtros por tipo/fecha y exportación CSV/JSON, gráficas de escala adaptativa, ingesta transaccional e idempotente, índices de retención y auditoría de bajo volumen, copias/restauración de prueba y empaquetado de recursos estáticos.
+
+**Nuevo cliente móvil:** `mobile/` contiene una app Android Flutter para los ocupantes del edificio (estado, alarma visual/sonora/vibratoria, evacuación e información). No tiene login ni se conecta al ESP32: solo consulta la API pública del Dashboard, por lo que el backend, el firmware y el panel web no se modifican.
 
 **Integración de hardware V3:** el repositorio ahora incluye el firmware completo de la pareja **SismoAlert Integral V3** dentro de `firmware/` (`SismoAlert_Integral_V3_Emisor` y `SismoAlert_Integral_V3_Receptor`), junto con su protocolo binario compartido (`protocolo_v3.h`) y recursos embebidos. El emisor y el receptor ya fueron validados físicamente por el usuario sobre ESP32 con comunicación ESP-NOW cifrada. En paralelo, el recolector PHP en el PC (`tools/esp32-collector.php`) usa la **salida serial USB NDJSON del receptor como enlace principal** (lector `tools/serial-reader.ps1` con auto-detección de puerto) y consulta `http://192.168.4.1/api/estado` solo como **respaldo automático**; registra secuencias, eventos reales y el estado de conexión en MySQL/MariaDB y alimenta el dashboard autenticado. El panel web embebido del receptor y su señalización física permanecen autónomos e independientes. Para la ejecución integrada con el dashboard local se requiere aprovisionar el token en el equipo (`tools/provision-esp32.ps1`), configurar XAMPP o Docker y mantener el recolector activo. Véase [guía XAMPP + ESP32](xampp/README.md), [notas de integración](docs/integration-notes.md), [contrato NDJSON](docs/serial-ndjson.md) y [guía de pruebas del enlace serial](docs/test-serial.md).
 
@@ -19,13 +21,13 @@ Todo lo siguiente está implementado y verificado en equipo real (ESP32 + XAMPP/
 - **Colector resistente a fallos** (`tools/esp32-collector.php`): auto-detección y reconexión del puerto, **respaldo WiFi automático** a `http://192.168.4.1/api/estado` tras `SERIAL_FALLBACK_MS` (8 s) sin telemetría USB, timeouts acotados a 2 s, log sin búfer y **canal lector por archivo** (`.local/serial-stream.ndjson`): en Windows los pipes de `proc_open()` no admiten lectura no bloqueante en PHP, por lo que se leen por offset y nunca se bloquea el bucle. Un `409 IDENTITY_CONFLICT` al reenviar un evento se trata como «ya almacenado».
 - **Dashboard ampliado para ADMINISTRADOR:** franja de conexión con los 5 estados, puerto y fuente; tarjeta de estado del receptor (`NORMAL`, `REFERENCIA`, `ALERTA`, `ERROR_SENSOR`, `SIN_ENLACE`); telemetría con RSSI, intensidad (`cambio`), fecha/hora y antigüedad; gráfica de intensidad con umbral `0,12 g`.
 - **Alerta general manual:** botones `ACTIVAR ALERTA GENERAL` / `FINALIZAR ALERTA` con el mismo comportamiento que una alerta real (solo ADMINISTRADOR, con CSRF, idempotentes, evento `MANUAL:<sector>:<hex>` y auditoría `MANUAL_ALERT`), guardados en `manual_alerts` sin enviar comandos ESP-NOW.
-- **API pública preparada:** `GET /api/public/status` devuelve `{"estado":"NORMAL"}` o `{"estado":"ALERTA"}`; no requiere sesión ni expone sectores, coordenadas ni nodos (APK fuera de alcance).
+- **API pública preparada y consumida por la app móvil:** `GET /api/public/status` devuelve `NORMAL`, `ALERTA`, `REFERENCIA`, `ERROR_SENSOR` o `SIN_ENLACE`; no requiere sesión ni expone sectores, coordenadas ni nodos. La alerta manual se reporta como `ALERTA`. La app `mobile/` ya consume este endpoint.
 - **Verificación ejecutada:** `npm test` → **18/18**; `php -l` limpio en los 6 archivos PHP; ingesta en vivo por COM6 con `RECIBIENDO TELEMETRÍA · SERIAL`, filas en `gateway_status`, `telemetry_summaries` y `events`, y `GET /api/public/status` respondiendo `{"estado":"NORMAL"}`. La guía completa de 11 criterios de aceptación está en [`docs/test-serial.md`](docs/test-serial.md).
 
 ### Correcciones aplicadas en esta revisión obligatoria
 
 1. **Login como pantalla inicial:** sin sesión válida el body del panel lleva clase `unauthenticated` y el dashboard solo renderiza la vista de login (barra lateral, panel, gráficas, mapas y alertas ocultos); el poller deja de pedirlos. Sesión, cierre y rutas privadas protegidas.
-2. **Aviso informativo:** el bloque «Monitor experimental de vibraciones. No predice terremotos ni sustituye las alertas oficiales» fue eliminado de la interfaz (frontend y backend por su origen; no existía en backend operativo).
+2. **Aviso informativo:** el bloque «Monitor experimental de vibraciones. No predice terremotos ni sustituye las alertas oficiales» fue eliminado del dashboard (frontend y backend por su origen; no existía en backend operativo). La app móvil nueva lo conserva únicamente en su pantalla «Info».
 3. **Alerta general manual:** corregido el `TypeError` en `query(...,[$node['id']])` (parámetro entero en vez de array) que devolvía `500 No se pudo completar la operación`; ahora ACTIVAR/FINALIZAR responden bien y la API pública refleja la alerta.
 4. **Ubicación del nodo:** la NDJSON del receptor y el snapshot del colector incluyen `radioReferenciaM`; el mapa dibuja el marcador con coordenadas y radio, y expone un error claro si faltan coordenadas.
 5. **Gráficas:** se corrigió el hueco por saltos de secuencia con muestreo cada 500 ms (0,25 s de telemetría), lo que rompía la línea en tramos de un punto; ahora la línea es continua, se desplaza y muestra muestras reales.
@@ -43,7 +45,7 @@ MPU6050 (I2C) -> ESP32 Emisor V3 --[ESP-NOW CCMP, 104 B, ch 6]--> ESP32 Receptor
                                                                           |
                                                                           | POST /internal/v1/ingest/* (Bearer token)
                                                                           v
-                                                         Backend PHP + MySQL/MariaDB -> Dashboard web/
+                                                         Backend PHP + MySQL/MariaDB -> Dashboard web/ + app Android (mobile/)
 ```
 
 ### 1. Emisor (`firmware/SismoAlert_Integral_V3_Emisor`)
@@ -84,6 +86,28 @@ MPU6050 (I2C) -> ESP32 Emisor V3 --[ESP-NOW CCMP, 104 B, ch 6]--> ESP32 Receptor
 - **Salida serial USB (NDJSON):** la UART USB del receptor emite **un objeto JSON por línea** a `115200` baudios con el estado completo (`estado`, `secuencia`, `rssi`, `cambio`, `antiguedadMs`, ejes, etc.) en cada actualización válida. Es el enlace principal del dashboard; contrato en [`docs/serial-ndjson.md`](docs/serial-ndjson.md). `protocolo_v3.h`, el emisor, los LED y el buzzer no se modifican.
 
 Más detalles de instalación y pruebas físicas en [LEEME del Emisor](firmware/SismoAlert_Integral_V3_Emisor/LEEME.md), [LEEME del Receptor](firmware/SismoAlert_Integral_V3_Receptor/LEEME.md) y [atribución cartográfica](firmware/SismoAlert_Integral_V3_Receptor/FUENTE_Y_LICENCIA.txt).
+
+## Aplicación móvil Android (Flutter)
+
+`mobile/` es una app Flutter para los ocupantes del edificio. No tiene login, registro, recuperación de contraseña ni conexión directa al ESP32: **solo** consulta `GET /api/public/status` cada 5 s (timeout 4 s) y al volver a primer plano. Requiere Flutter 3.22+ (Dart 3.4+), Android SDK 34 y JDK 17.
+
+- **Estado:** tarjeta de color con `NORMAL` (verde), `ALERTA` (rojo), `ALERTA_MANUAL` (naranja, tolerado por compatibilidad; hoy el backend reporta la manual como `ALERTA`), `SIN_ENLACE` (gris), `REFERENCIA` y `ERROR_SENSOR`; valores desconocidos se muestran como `DESCONOCIDO`.
+- **Alarma** (solo `ALERTA`/`ALERTA_MANUAL`): pantalla completa pulsante, sonido local en bucle (`assets/audio/alarm.wav`), vibración nativa intensa (`VibrationEffect`), wake lock y notificación de máxima importancia con intent de pantalla completa (`res/raw/alarm.wav`). «Silenciar en este dispositivo» detiene sonido/vibración/notificación sin cerrar la pantalla roja; un nuevo tipo de alerta la reactiva. «Cómo evacuar» abre el plano sin detener la alarma.
+- **Evacuación:** plano embebido (`assets/images/evacuation_map.png`) con zoom e instrucciones; ambos recursos son reemplazables.
+- **Info:** versión, conexión, última actualización, última alerta y cambio de servidor (la URL por defecto se fija con `--dart-define=API_BASE_URL=...`).
+- **Sin conexión:** muestra el último estado guardado con fecha (SharedPreferences) y no dispara la sirena por un estado antiguo.
+- **Requisitos del servidor:** HTTPS obligatorio fuera de loopback (`403 HTTPS_REQUIRED`), `Host` exacto según `APP_ORIGIN` (`403 HOST_REJECTED`) y certificado de confianza para el dispositivo. Para laboratorio existe `--dart-define=ALLOW_BAD_CERTS=true`, ignorado en release.
+- **Limitación:** sin push ni WebSockets, la detección depende de que la app esté ejecutándose.
+
+Compilación resumida (detalle, firma y solución de problemas en el [manual de la app móvil](mobile/MANUAL_COMPILACION.md)):
+
+```bash
+cd mobile
+flutter pub get
+flutter build apk --release --dart-define=API_BASE_URL=https://192.168.1.50:8443
+```
+
+El APK de release se firma con la clave de depuración para que sea instalable; para distribución formal se configura un keystore propio.
 
 ## Inicio local
 
@@ -141,9 +165,10 @@ Resultados y límites: [reporte de pruebas](docs/test-report.md). Los 30 minutos
 - `tests/`: pruebas de dominio, HTTP/roles/MySQL y navegador.
 - `tools/`: instalación, construcción, empaquetado, lector serial USB (`serial-reader.ps1`) y recolector (`esp32-collector.php`).
 - `firmware/`: firmware completo **SismoAlert Integral V3** (`SismoAlert_Integral_V3_Emisor/` y `SismoAlert_Integral_V3_Receptor/` con protocolo V3 de 104 bytes, panel embebido y mapa offline) y notas base en `firmware/README.md`.
+- `mobile/`: app Android Flutter (estado, alarma, vibración, notificación, evacuación, info) que consume solo `GET /api/public/status`; manual en `mobile/MANUAL_COMPILACION.md`.
 - `xampp/`: esquema SQL (`install.sql`) y guía de despliegue en Apache/MariaDB con Windows (`README.md`).
 - `docs/specification.md`: especificación original entregada por el usuario.
 - `docs/serial-ndjson.md`: contrato estable de la salida serial USB del receptor (NDJSON) y estados de conexión.
 - `docs/test-serial.md`: instrucciones de prueba del enlace serial con los 11 criterios de aceptación.
 
-[Contrato API](docs/api-v1.md) · [Serial NDJSON](docs/serial-ndjson.md) · [Pruebas del enlace serial](docs/test-serial.md) · [Instalación y TLS](deploy/local-server.md) · [Copias y restauración](deploy/backup-restore.md) · [Plan de pruebas físicas](docs/test-plan.md)
+[Contrato API](docs/api-v1.md) · [Serial NDJSON](docs/serial-ndjson.md) · [Pruebas del enlace serial](docs/test-serial.md) · [App móvil](mobile/MANUAL_COMPILACION.md) · [Instalación y TLS](deploy/local-server.md) · [Copias y restauración](deploy/backup-restore.md) · [Plan de pruebas físicas](docs/test-plan.md)
