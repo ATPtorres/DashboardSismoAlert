@@ -1,5 +1,5 @@
 """Real HTTPS/PHP/MySQL integration. ONLY the isolated sismoalert-test stack."""
-import concurrent.futures, copy, http.cookiejar, json, pathlib, secrets, ssl, subprocess, urllib.request, urllib.error
+import concurrent.futures, copy, http.cookiejar, json, pathlib, secrets, ssl, subprocess, urllib.request, urllib.error, uuid
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 DC=['docker','compose','-p','sismoalert-test','-f','compose.yaml','-f','deploy/test.yaml']
 BASE='https://localhost:9443'
@@ -36,12 +36,16 @@ def check(name,fn):
 
 def main():
     # Safe reruns reset only the disposable test database selected by the fixed compose project.
-    sql('SET FOREIGN_KEY_CHECKS=0;\n'+''.join('DROP TABLE IF EXISTS '+t+';\n' for t in ['schema_migrations','auth_lock','users','sectors','user_sector_access','sessions','login_attempts','gateways','nodes','events','telemetry_summaries','config_versions','audit_logs'])+'SET FOREIGN_KEY_CHECKS=1;')
+    sql('SET FOREIGN_KEY_CHECKS=0;\n'+''.join('DROP TABLE IF EXISTS '+t+';\n' for t in ['push_deliveries','push_outbox','push_state','device_tokens','push_rate_limits','gateway_status','manual_alerts','schema_migrations','auth_lock','users','sectors','user_sector_access','sessions','login_attempts','gateways','nodes','events','telemetry_summaries','config_versions','audit_logs'])+'SET FOREIGN_KEY_CHECKS=1;')
     sql((ROOT/'backend/migrations/001.sql').read_text())
+    sql((ROOT/'backend/migrations/003.sql').read_text())
+    sql((ROOT/'backend/migrations/004.sql').read_text())
     sql("REVOKE ALL PRIVILEGES ON sismoalert.* FROM 'sismoapp'@'%'; GRANT SELECT,INSERT,UPDATE,DELETE ON sismoalert.* TO 'sismoapp'@'%';")
     adminpass=secrets.token_urlsafe(24);userpass=secrets.token_urlsafe(24);device=secrets.token_hex(32)
     cmd(['exec','-T','app','php','/app/backend/bin/admin.php','bootstrap','admin'],adminpass)
     cmd(['exec','-T','app','php','/app/backend/bin/admin.php','provision-device','DEMO-GW','S01','1','SIMULATED'],device)
+    real_device=secrets.token_hex(32)
+    cmd(['exec','-T','app','php','/app/backend/bin/admin.php','provision-device','REAL-GW','S01','1','REAL'],real_device)
     anonymous=Client();admin=Client();regular=Client()
     check('public projection contains no coordinates, users or diagnostic',lambda: assert_public(anonymous.call('/api/v1/public/state')))
     check('anonymous diagnostics denied',lambda:anonymous.call('/api/v1/info',expected=401))
@@ -49,6 +53,14 @@ def main():
     check('untrusted origin rejected before login',lambda:anonymous.call('/api/v1/session','POST',{'username':'admin','password':adminpass},expected=403,headers={'Origin':'https://evil.invalid'}))
     check('host validation',lambda:anonymous.call('/api/v1/public/state',expected=403,headers={'Host':'evil.invalid'}))
     admin.login('admin',adminpass)
+    installation=str(uuid.uuid4());push_token='test-'+secrets.token_hex(32)
+    check('anonymous push token registration',lambda:anonymous.call('/api/public/push/token','POST',{'installationId':installation,'token':push_token,'platform':'android','appVersion':'1.0.0'}))
+    assert sql("SELECT COUNT(*) FROM device_tokens").strip()=='1'
+    check('duplicate push registration is idempotent',lambda:anonymous.call('/api/public/push/token','POST',{'installationId':installation,'token':push_token,'platform':'android','appVersion':'1.0.0'}));assert sql("SELECT COUNT(*) FROM device_tokens").strip()=='1'
+    check('invalid push token rejected',lambda:anonymous.call('/api/public/push/token','POST',{'installationId':str(uuid.uuid4()),'token':'short'},expected=400))
+    check('push token revocation removes ciphertext',lambda:anonymous.call('/api/public/push/token/revoke','POST',{'installationId':installation,'token':push_token}));assert sql("SELECT COUNT(*) FROM device_tokens").strip()=='0'
+    installation_b=str(uuid.uuid4());push_token_b='test-'+secrets.token_hex(32)
+    check('active token retained for transition delivery',lambda:anonymous.call('/api/public/push/token','POST',{'installationId':installation_b,'token':push_token_b,'platform':'android','appVersion':'1.0.0'}))
     cookie=next(iter(admin.jar));assert cookie.secure and cookie.has_nonstandard_attr('HttpOnly') and cookie.get_nonstandard_attr('SameSite')=='Strict';passed_cookie=True
     check('secure HttpOnly SameSite session cookie',lambda:bool(passed_cookie))
     uid=admin.call('/api/v1/users','POST',{'username':"operator' OR 1=1 --",'password':userpass,'role':'USUARIO','sectors':['S01']},expected=201)['id']
@@ -66,6 +78,7 @@ def main():
     check('unknown hardware controls rejected',lambda:admin.call('/api/v1/commands','POST',{},expected=501))
     e={'id':'evt-1','nodeId':'1','nodeBootId':'test-boot','sequence':1,'type':'ANOMALIA','origin':'SIMULATED','drill':False,'receivedAtGatewayUptimeMs':200,'freshness':'CURRENT','locationSnapshot':{'latitude':-17.39779,'longitude':-66.14954,'source':'CONFIGURED_DEMO_REFERENCE','physicalInstallationVerified':False},'profileId':None,'timeSource':'UNSYNCED','utc':None}
     h={'Authorization':'Bearer '+device}
+    rh={'Authorization':'Bearer '+real_device}
     check('human session cannot impersonate device',lambda:admin.call('/internal/v1/ingest/events','POST',{'schemaVersion':1,'items':[e]},expected=401))
     r=anonymous.call('/internal/v1/ingest/events','POST',{'schemaVersion':1,'items':[e]},headers=h);assert r['committed'] and sql('SELECT COUNT(*) FROM events').strip()=='1'
     check('ACK sent after durable MySQL commit',lambda:bool(r['committed']))
@@ -86,6 +99,26 @@ def main():
     summary={'nodeId':'1','nodeBootId':'test-boot','sequence':10,'origin':'SIMULATED','drill':False,'receivedAtGatewayUptimeMs':300,'valid':True,'accelerationG':{'x':.1,'y':0,'z':1}}
     check('telemetry summaries committed',lambda:anonymous.call('/internal/v1/ingest/summaries','POST',{'schemaVersion':1,'items':[summary]},headers=h))
     check('summaries replay without duplication',lambda:anonymous.call('/internal/v1/ingest/summaries','POST',{'schemaVersion':1,'items':[summary]},headers=h));assert sql('SELECT COUNT(*) FROM telemetry_summaries').strip()=='1'
+    alert_summary={'nodeId':'1','nodeBootId':'test-boot','sequence':11,'origin':'REAL','drill':False,'receivedAtGatewayUptimeMs':300,'valid':True,'accelerationG':{'x':.1,'y':0,'z':1},'detectionState':'ALERTA','link':True,'sensorOK':True,'referenceReady':True}
+    check('authoritative alert transition emits outbox and delivery',lambda:anonymous.call('/internal/v1/ingest/summaries','POST',{'schemaVersion':1,'items':[alert_summary]},headers=rh))
+    assert sql("SELECT estado FROM push_state WHERE id=1").strip()=='ALERTA'
+    assert sql("SELECT COUNT(*) FROM push_outbox WHERE estado='ALERTA'").strip()=='1'
+    assert sql("SELECT COUNT(*) FROM push_deliveries").strip()=='1'
+    check('replayed alert summary does not duplicate push',lambda:anonymous.call('/internal/v1/ingest/summaries','POST',{'schemaVersion':1,'items':[alert_summary]},headers=rh));assert sql("SELECT COUNT(*) FROM push_outbox WHERE estado='ALERTA'").strip()=='1'
+    normal_summary=copy.deepcopy(alert_summary);normal_summary['sequence']=12;normal_summary['detectionState']='NORMAL'
+    check('authoritative normal transition emits one normal push',lambda:anonymous.call('/internal/v1/ingest/summaries','POST',{'schemaVersion':1,'items':[normal_summary]},headers=rh))
+    assert sql("SELECT estado FROM push_state WHERE id=1").strip()=='NORMAL'
+    assert sql("SELECT COUNT(*) FROM push_outbox WHERE estado='NORMAL' AND source='SUMMARY'").strip()=='1'
+    check('manual alert activation emits a manual transition',lambda:admin.call('/api/v1/manual-alert','POST',{'action':'ACTIVAR','sectorId':'S01'}))
+    assert sql("SELECT estado FROM push_state WHERE id=1").strip()=='ALERTA'
+    assert sql("SELECT COUNT(*) FROM push_outbox WHERE estado='ALERTA' AND manual=1 AND source='MANUAL'").strip()=='1'
+    current=copy.deepcopy(normal_summary);current['sequence']=13
+    check('manual alert dominates fresh normal telemetry',lambda:anonymous.call('/internal/v1/ingest/summaries','POST',{'schemaVersion':1,'items':[current]},headers=rh));assert sql("SELECT COUNT(*) FROM push_outbox WHERE estado='ALERTA'").strip()=='2'
+    sql("UPDATE telemetry_summaries SET ingested_at=UTC_TIMESTAMP(3) WHERE node_boot_id='test-boot' AND sequence=13")
+    check('manual alert finalization emits one normal transition',lambda:admin.call('/api/v1/manual-alert','POST',{'action':'FINALIZAR','sectorId':'S01'}))
+    assert sql("SELECT estado FROM push_state WHERE id=1").strip()=='NORMAL'
+    assert sql("SELECT COUNT(*) FROM push_outbox WHERE estado='NORMAL' AND source='MANUAL'").strip()=='1'
+    assert sql("SELECT COUNT(*) FROM push_outbox WHERE estado='NORMAL'").strip()=='2'
     check('permission change revokes existing sessions',lambda:admin.call('/api/v1/users/'+uid,'PATCH',{'active':False}))
     check('revoked session immediately rejected',lambda:regular.call('/api/v1/state',expected=401))
     # Isolated DB stop cannot affect the main development stack.
@@ -112,6 +145,9 @@ def main():
     assert sorted(results)==[200,409],results
     assert sql("SELECT COUNT(*) FROM users WHERE role='ADMINISTRADOR' AND active=1").strip()=='1'
     check('concurrent demotions retain one active administrator',lambda:True)
+    worker=cmd(['exec','-T','app','php','/app/backend/tests/push_worker_test.php'])
+    assert 'push worker checks passed' in worker
+    check('push worker retries, idempotency and invalid-token cleanup',lambda:True)
     # Create no persistent published credentials. UI tests use separate public fixtures.
     for i in range(12):
         try:anonymous.call('/api/v1/session','POST',{'username':'invalid','password':'incorrect'},expected=401)

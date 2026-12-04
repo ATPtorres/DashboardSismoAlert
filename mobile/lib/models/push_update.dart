@@ -1,0 +1,58 @@
+import 'system_state.dart';
+
+/// Evento recibido por FCM. Es una pista de transición: la app siempre
+/// reconcilia después con `GET /api/public/status`.
+class PushUpdate {
+  const PushUpdate({
+    required this.estadoRaw,
+    this.eventId,
+    this.sequence,
+    this.sentAt,
+    this.manual = false,
+    this.title,
+    this.body,
+  });
+
+  final String estadoRaw;
+  final String? eventId;
+  final int? sequence;
+  final DateTime? sentAt;
+  final bool manual;
+  final String? title;
+  final String? body;
+
+  SystemState get state => SystemState.fromRaw(estadoRaw);
+  bool get isAlert => state.triggersAlarm;
+  bool get isValid => state != SystemState.unknown;
+
+  static PushUpdate? fromData(
+    Map<String, dynamic> data, {
+    String? title,
+    String? body,
+  }) {
+    final raw = (data['estado'] ?? data['state'] ?? '').toString().trim();
+    if (raw.isEmpty) return null;
+    final parsed = SystemState.fromRaw(raw);
+    if (parsed == SystemState.unknown) return null;
+    final eventId = (data['transitionId'] ?? data['eventId'] ?? '').toString();
+    final sequenceRaw = data['sequence'];
+    final sequence = sequenceRaw is int
+        ? sequenceRaw
+        : int.tryParse(sequenceRaw?.toString() ?? '');
+    final sentRaw = data['sentAt']?.toString();
+    final sentAt = sentRaw == null ? null : DateTime.tryParse(sentRaw);
+    final transitionRaw = data['transitionAt']?.toString();
+    final transitionAt = transitionRaw == null ? null : DateTime.tryParse(transitionRaw);
+    final manualRaw = (data['manual'] ?? '').toString().toLowerCase();
+    final manual = manualRaw == '1' || manualRaw == 'true';
+    return PushUpdate(
+      estadoRaw: parsed.raw,
+      eventId: eventId.isEmpty ? null : eventId,
+      sequence: sequence,
+      sentAt: transitionAt ?? sentAt,
+      manual: manual,
+      title: title,
+      body: body,
+    );
+  }
+}

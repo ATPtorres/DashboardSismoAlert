@@ -19,7 +19,8 @@ class ApiException implements Exception {
 
 /// Cliente de la API pública del Dashboard.
 ///
-/// Solo consume `GET /api/public/status`; nunca se conecta al ESP32.
+/// Consume `GET /api/public/status` y los endpoints anónimos de registro de
+/// token FCM; nunca se conecta al ESP32.
 class ApiClient {
   ApiClient({String? defaultBaseUrl})
       : _defaultBaseUrl = defaultBaseUrl ?? AppConfig.defaultBaseUrl {
@@ -65,6 +66,70 @@ class ApiClient {
       return SystemState.fromRaw(decoded['estado'] as String);
     }
     throw ApiException('Respuesta inesperada del servidor.');
+  }
+
+  /// Registro anónimo del token FCM. El token nunca se guarda en preferencias
+  /// locales; solo se envía por HTTPS al backend.
+  Future<void> registerPushToken({
+    required String installationId,
+    required String token,
+    String platform = 'android',
+    String appVersion = '',
+  }) {
+    return _postJson('/api/public/push/token', {
+      'installationId': installationId,
+      'token': token,
+      'platform': platform,
+      'appVersion': appVersion,
+    });
+  }
+
+  Future<void> revokePushToken({
+    required String installationId,
+    required String token,
+  }) {
+    return _postJson('/api/public/push/token/revoke', {
+      'installationId': installationId,
+      'token': token,
+    });
+  }
+
+  Future<void> _postJson(String path, Map<String, dynamic> body) async {
+    if (_baseUrl.isEmpty) {
+      throw ApiException('Sin dirección de servidor configurada.');
+    }
+    final origin = Uri.tryParse(_baseUrl)?.origin ?? '';
+    final response = await _client
+        .post(
+          Uri.parse('$_baseUrl$path'),
+          headers: {
+            'Accept': 'application/json',
+            'Content-Type': 'application/json',
+            'Origin': origin,
+          },
+          body: json.encode(body),
+        )
+        .timeout(AppConfig.requestTimeout);
+    if (response.statusCode != 200 && response.statusCode != 201) {
+      throw ApiException('El servidor respondió HTTP ${response.statusCode}.');
+    }
+  }
+
+  /// URL del WebSocket de primer plano. Se puede fijar con WS_URL; si no, se
+  /// deduce del host de la API y WS_PORT. No se usa en segundo plano.
+  Uri? liveStatusUri() {
+    if (!AppConfig.wsEnabled || _baseUrl.isEmpty) return null;
+    if (AppConfig.wsUrl.trim().isNotEmpty) {
+      return Uri.tryParse(AppConfig.wsUrl.trim());
+    }
+    final base = Uri.tryParse(_baseUrl);
+    if (base == null || base.host.isEmpty) return null;
+    return Uri(
+      scheme: base.scheme == 'https' ? 'wss' : 'ws',
+      host: base.host,
+      port: AppConfig.wsPort,
+      path: AppConfig.wsPath,
+    );
   }
 
   http.Client _createClient() {

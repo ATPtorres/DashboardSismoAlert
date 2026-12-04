@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 require __DIR__.'/../src/core.php';
+require __DIR__.'/../src/push.php';
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
 try {
@@ -19,6 +20,8 @@ try {
     if($mutation && !$internal && ($_SERVER['HTTP_ORIGIN']??'')!==$origin) fail(403,'ORIGIN_REJECTED','Origen no permitido.');
     if($path==='/api/v1/public/state' && $method==='GET') reply(publicState());
     if($path==='/api/public/status' && $method==='GET') reply(publicStatus());
+    if($path==='/api/public/push/token' && $method==='POST') pushRegisterEndpoint();
+    if($path==='/api/public/push/token/revoke' && $method==='POST') pushRevokeEndpoint();
     if($path==='/api/estado') fail(501,'LEGACY_UNAVAILABLE','Adaptador pendiente del JSON real del receptor.');
     if($path==='/api/v1/session' && $method==='POST') {
         $b=body(); noExtra($b,['username','password']); $name=textField($b['username']??null,80); $pass=textField($b['password']??null,128);
@@ -153,6 +156,7 @@ try {
             query('INSERT INTO manual_alerts(sector_id,active,event_id,updated_at) VALUES (?,?,?,UTC_TIMESTAMP(3)) ON DUPLICATE KEY UPDATE active=VALUES(active),event_id=VALUES(event_id),updated_at=UTC_TIMESTAMP(3)',
                 [$s,$on?1:0,$id]);
             audit($u['id'],$s,'MANUAL_ALERT',$action);
+            recordPublicStatusTransition('MANUAL:'.$id,'MANUAL',$on);
             return $id;
         });
         reply(['ok'=>true,'active'=>$on,'eventId'=>$eventId]);

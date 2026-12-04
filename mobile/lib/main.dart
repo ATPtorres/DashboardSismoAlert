@@ -1,14 +1,18 @@
 import 'package:flutter/material.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 
 import 'app.dart';
 import 'controller/status_controller.dart';
 import 'services/alarm_service.dart';
 import 'services/api_client.dart';
+import 'services/firebase_push_gateway.dart';
 import 'services/local_store.dart';
 import 'services/notification_service.dart';
+import 'services/push_coordinator.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  configureFirebaseBackgroundHandler();
 
   final notifications = NotificationService();
   try {
@@ -25,6 +29,17 @@ Future<void> main() async {
   try {
     await controller.loadPersisted();
   } catch (_) {}
+
+  final push = PushCoordinator(
+    api: api,
+    store: store,
+    gateway: FirebasePushGateway(),
+    onForeground: controller.applyPushUpdate,
+    onOpened: controller.handlePushOpened,
+    onChanged: controller.notifyExternalChange,
+    appVersion: () async => (await PackageInfo.fromPlatform()).version,
+  );
+  controller.attachPush(push);
 
   runApp(SismoAlertApp(controller: controller));
 

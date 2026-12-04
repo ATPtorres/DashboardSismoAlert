@@ -2,8 +2,11 @@
 
 Aplicación Flutter para usuarios del edificio. Muestra el estado del sistema,
 activa alarmas visuales, vibración y sonido, y presenta la ruta de evacuación.
-Consume **únicamente** `GET /api/public/status` del Dashboard. No se conecta al
-ESP32, no tiene login, registro ni recuperación de contraseña.
+Consulta **siempre** `GET /api/public/status` del Dashboard como fuente
+autoritativa y respaldo; además recibe **notificaciones FCM** con la app en
+segundo plano/terminada y un **WebSocket solo en primer plano** para acelerar
+la actualización. No se conecta al ESP32, no tiene login, registro ni
+recuperación de contraseña.
 
 ---
 
@@ -23,8 +26,8 @@ flutter doctor -v
 flutter doctor --android-licenses
 ```
 
-Todas las dependencias son paquetes públicos de pub.dev; no se usa Firebase ni
-servicios en la nube.
+Todas las dependencias son paquetes públicos de pub.dev. FCM es opcional: si no
+se configura Firebase, la app sigue operando con sondeo y WebSocket.
 
 ---
 
@@ -37,9 +40,9 @@ mobile/
 │  ├─ app.dart                  MaterialApp
 │  ├─ config.dart               URL por defecto y tiempos
 │  ├─ theme.dart                Colores y tipografía
-│  ├─ models/                   SystemState (estados) y StoredStatus
-│  ├─ services/                 API, almacenamiento, notificaciones, alarma, vibración
-│  ├─ controller/               Consulta cada 5 s y control de alarma
+│  ├─ models/                   SystemState, StoredStatus, PushUpdate, LiveUpdate
+│  ├─ services/                 API, push FCM, WebSocket, almacenamiento, notificaciones, alarma, vibración
+│  ├─ controller/               Sondeo cada 5 s, WebSocket, push y control de alarma
 │  └─ ui/                       Pantallas: estado, alarma, evacuación, info
 ├─ assets/
 │  ├─ audio/alarm.wav           Sonido de alarma local (reemplazable)
@@ -131,6 +134,59 @@ Pasos típicos:
 > **solo de depuración**: compilar con `--dart-define=ALLOW_BAD_CERTS=true`.
 > Se ignora por completo en release; no lo uses en producción.
 
+### 5.1 Notificaciones FCM (segundo plano/terminada)
+
+La app usa `firebase_core` + `firebase_messaging`. El backend envía por FCM
+HTTP v1; la app **nunca** contiene credenciales de la cuenta de servicio.
+
+1. Crear un proyecto Firebase y una app Android con el mismo `applicationId`
+   del proyecto (`com.sismoalert.sismoalert_mobile`).
+2. Descargar `google-services.json` y colocarlo **solo** en
+   `mobile/android/app/google-services.json`. No se versiona.
+3. Alternativa sin ese archivo: compilar con defines públicos:
+
+   ```bash
+   flutter build apk --release \
+     --dart-define=API_BASE_URL=https://192.168.1.50:8443 \
+     --dart-define=FIREBASE_API_KEY=... \
+     --dart-define=FIREBASE_APP_ID=... \
+     --dart-define=FIREBASE_MESSAGING_SENDER_ID=... \
+     --dart-define=FIREBASE_PROJECT_ID=... \
+     --dart-define=FIREBASE_STORAGE_BUCKET=...
+   ```
+
+4. En el servidor, configurar `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`,
+   `FIREBASE_PRIVATE_KEY_ID`, `FIREBASE_PRIVATE_KEY`, `PUSH_TOKEN_KEY` y
+   ejecutar el worker `backend/bin/push-worker.php`. Ver
+   [`docs/push-websocket.md`](../docs/push-websocket.md).
+5. En Android 13+ aceptar el permiso de notificaciones. Si se deniega, la app
+   sigue con sondeo/WebSocket y lo indica en Info.
+
+Canales: `sismoalert_alarm_v1` (máxima importancia, alarma) y
+`sismoalert_info_v1` (estado normal, sin sonido). El icono es
+`@drawable/ic_stat_sismo` y el color `@color/brand_navy`.
+
+### 5.2 WebSocket en primer plano
+
+El servicio `ws/` retransmite solo `{estado, receivedAt}` y no sustituye al
+sondeo. La app se conecta con la app en primer plano a `WS_URL`; si no se
+define, deduce `wss://<host-de-API>:8444/ws`.
+
+```bash
+--dart-define=WS_URL=wss://192.168.1.50:8444/ws
+# o desactivarlo (el sondeo sigue):
+--dart-define=WS_ENABLED=false
+```
+
+Requisitos:
+
+- Certificado WSS válido para el nombre/IP usado por el móvil y CA instalada.
+  `.local/tls/server.crt` de desarrollo solo cubre `localhost`/`127.0.0.1`.
+- El servicio consulta la API por HTTPS; `STATUS_HOST` debe coincidir con el
+  `Host` público de `APP_ORIGIN` (por defecto `localhost:8443`).
+- En despliegues reales, publicar `ws` detrás de un proxy TLS; no abrir el
+  puerto interno a Internet.
+
 ---
 
 ## 6. Compilar los APK
@@ -143,6 +199,15 @@ flutter build apk --debug --dart-define=API_BASE_URL=https://192.168.1.50:8443
 
 # Release (firmado con la clave de depuración por defecto)
 flutter build apk --release --dart-define=API_BASE_URL=https://192.168.1.50:8443
+
+# Release con WebSocket explícito y opciones Firebase por defines
+flutter build apk --release \
+  --dart-define=API_BASE_URL=https://192.168.1.50:8443 \
+  --dart-define=WS_URL=wss://192.168.1.50:8444/ws \
+  --dart-define=FIREBASE_API_KEY=... \
+  --dart-define=FIREBASE_APP_ID=... \
+  --dart-define=FIREBASE_MESSAGING_SENDER_ID=... \
+  --dart-define=FIREBASE_PROJECT_ID=...
 ```
 
 Salidas:
@@ -202,8 +267,18 @@ flutter build appbundle --release --dart-define=API_BASE_URL=https://...
 
 ## 8. Comportamiento de la app
 
-- **Consulta `GET /api/public/status` cada 5 segundos** (timeout 4 s) y al volver
-  a primer plano.
+- **Consulta `GET /api/public/status` cada 5 segundos** (timeout 4 s), al volver
+  a primer plano y al abrir una notificación. Es la fuente autoritativa y el
+  respaldo permanente.
+- **WebSocket de primer plano:** actualiza la UI entre sondeos. Se cierra al
+  pasar a segundo plano y reintenta con backoff de 1 s a 30 s. Si falla, el
+  sondeo sigue operando.
+- **Notificaciones FCM:** con la app en segundo plano/terminada, el sistema
+  muestra la notificación. Al abrirla, la app solo reconcilia con la API; no
+  aplica el payload como estado nuevo. En primer plano, el mensaje actualiza la
+  UI/alarma local sin mostrar una notificación duplicada.
+- **Duplicados:** se descartan por `transitionId`, `sequence` y
+  `transitionAt`; un push de una transición vieja no reactiva la alarma.
 - **Estados y colores**
   - `NORMAL` → verde `#22C55E` · "Todo opera con normalidad."
   - `ALERTA` → rojo `#EF4444` · "Posible actividad sísmica detectada."
@@ -225,14 +300,20 @@ flutter build appbundle --release --dart-define=API_BASE_URL=https://...
 - **Sin conexión**: se muestra el último estado guardado con aviso de "Sin
   conexión" y su fecha. No se dispara la sirena por un estado almacenado antiguo.
 - **Almacenamiento local**: último estado, última actualización y última alerta
-  (SharedPreferences).
+  (SharedPreferences), además del UUID anónimo de instalación y el cursor de
+  push. El token FCM no se guarda en claro.
 - **Permisos**: Internet, vibración, wake lock, notificaciones y pantalla completa.
-  En Android 13+ se solicita permiso de notificaciones al iniciar. En Android 14+
-  el usuario puede necesitar habilitar "pantalla completa" para la app en Ajustes.
+  En Android 13+ se solicita permiso de notificaciones al iniciar; si se deniega,
+  la app sigue con sondeo/WebSocket. En Android 14+ el usuario puede necesitar
+  habilitar "pantalla completa" para la app en Ajustes.
 
-> Limitación conocida: sin push ni WebSockets (fuera de alcance por diseño), la
-> detección depende de que la app esté ejecutándose. Para alertas garantizadas con
-> la app cerrada haría falta un servicio push en una fase futura.
+> Limitación conocida: FCM y WebSocket son mecanismos de **mejor esfuerzo**. No
+> garantizan la entrega ni la puntualidad: dependen de la red, del certificado,
+> del permiso de notificaciones, del ahorro de batería/Doze, de que el usuario
+> no haya forzado la detención y de las políticas del fabricante. El sondeo cada
+> 5 s solo funciona con la app ejecutándose. Para alertas críticas se requieren
+> las alarmas oficiales, la señalización física del receptor y un plan de
+> evacuación; esta app no sustituye esos canales.
 
 ---
 
@@ -263,6 +344,11 @@ flutter build appbundle --release --dart-define=API_BASE_URL=https://...
 | La app muestra "Sin conexión" siempre | URL incorrecta o red sin alcance | Revisar `Info → Servidor` y `curl` del origen |
 | Gradle pide otro `compileSdk`/AGP | Flutter más nuevo que el scaffolding | Subir `compileSdk`/`targetSdk` a 35 y actualizar AGP/Kotlin en `android/`, o regenerar `android/` con `flutter create .` |
 | Sin notificación en Android 13+ | Permiso de notificaciones denegado | Ajustes → Apps → SismoAlert → Notificaciones |
+| "No configuradas" en Info | Falta `google-services.json` o defines `FIREBASE_*` | Configurar Firebase y recompilar |
+| El token no se registra | `PUSH_TOKEN_KEY`, migración 004, HTTPS/Origin | Revisar logs del backend y `POST /api/public/push/token` |
+| No llegan pushes con app cerrada | Ahorro de batería, force-stop, canal bloqueado | Revisar ajustes de Android y logs del worker FCM |
+| WSS no conecta | URL, certificado/SAN, CA, `STATUS_HOST` | Revisar `WS_URL`, `Info → Actualización en vivo` y logs de `ws` |
+| Navegador 403 en WSS | `Origin` fuera de la lista permitida | Añadir el origen exacto a `WS_ALLOWED_ORIGINS` |
 | No aparece a pantalla completa con pantalla bloqueada | `USE_FULL_SCREEN_INTENT` restringido (Android 14+) | Ajustes → Apps → SismoAlert → Pantalla completa |
 | No vibra | Permiso/perfil de vibración | Verificar `VIBRATE` y que el dispositivo no esté en modo estricto |
 | El sonido no suena | Volumen/DND del dispositivo | El sonido usa el canal de alarma; la vibración y la pantalla completa siguen activas |
@@ -288,13 +374,17 @@ para `flutter_local_notifications`.
 2. Con el servidor en `NORMAL`, muestra tarjeta verde y "Todo opera con normalidad.".
 3. Al cambiar a `ALERTA`, en ≤5 s aparece pantalla completa roja, suena, vibra y
    notifica; al volver a `NORMAL`, la alarma se detiene sola.
-4. `ALERTA_MANUAL` (si el backend lo envía) usa naranja y activa alarma.
-5. `SIN_ENLACE` se muestra en gris sin activar sirena.
-6. Con la red caída, muestra el último estado guardado con aviso y fecha.
-7. **Evacuar** muestra el plano con zoom y las instrucciones.
-8. **Info** muestra nombre, versión, conexión, última actualización y permite
-   cambiar el servidor.
-9. El APK release instala y funciona en un dispositivo real con HTTPS válido.
+4. Con la app en segundo plano/terminada y FCM configurado, llega la
+   notificación de alerta; al abrirla se consulta la API y no se muestra una
+   alerta vieja como nueva.
+5. `ALERTA_MANUAL` (si el backend lo envía) usa naranja y activa alarma.
+6. `SIN_ENLACE` se muestra en gris sin activar sirena.
+7. Con la red caída, muestra el último estado guardado con aviso y fecha.
+8. **Evacuar** muestra el plano con zoom y las instrucciones.
+9. **Info** muestra nombre, versión, conexión, última actualización, estado de
+   push y permite cambiar el servidor.
+10. El APK release instala y funciona en un dispositivo real con HTTPS válido.
+11. `flutter analyze` y `flutter test` pasan en el entorno con SDK instalado.
 
 ---
 
@@ -302,4 +392,9 @@ para `flutter_local_notifications`.
 
 - `ALLOW_BAD_CERTS` solo actúa en compilaciones debug y está pensado para pruebas.
 - No se incluyen credenciales. El endpoint público no requiere sesión.
+- Las opciones `FIREBASE_*` de compilación son identificadores públicos, no la
+  clave privada de la cuenta de servicio. Esa clave vive solo en el servidor.
+- El registro de token es anónimo y está limitado por IP/instalación; no hay
+  atestación de dispositivo. Ver el modelo de amenaza en
+  [`docs/push-websocket.md`](../docs/push-websocket.md).
 - No modificar firmware, protocolo ESP-NOW, dashboard ni backend del sistema.

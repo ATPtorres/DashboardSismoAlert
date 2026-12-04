@@ -34,7 +34,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      widget.controller.setForeground(true);
       widget.controller.refresh();
+    } else {
+      widget.controller.setForeground(false);
     }
   }
 

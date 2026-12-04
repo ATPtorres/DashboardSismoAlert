@@ -6,6 +6,9 @@ Mismo origen HTTPS. APP_ORIGIN define Host y Origin exactos. Sin CORS abierto. J
 
 - `GET /api/v1/public/state`: resumen público sin lecturas privadas, disponibilidad de API/BD y demoEnabled. No expone coordenadas ni diagnóstico.
 - `GET /api/public/status`: estado operativo agregado para futuros integradores, `{"estado":"NORMAL"}` o `{"estado":"ALERTA"}`. `ALERTA` si hay una anomalía vigente del receptor o una alerta general manual activa. Sin cookies, sin sector, sin coordenadas y sin datos de nodo; pensado para un lector externo local, no para sustituir `/api/v1/state`.
+- `POST /api/public/push/token`: registro anónimo de instalación/token FCM. Cuerpo `{installationId,token,platform,appVersion}`; UUID v4, límites por IP/instalación y tope global. El token se guarda cifrado AES-256-GCM y solo se indexa su SHA-256. Responde `{"registered":true}`. No guarda usuario, sector ni ubicación.
+- `POST /api/public/push/token/revoke`: `{installationId,token}`; borra el token y sus entregas pendientes. Idempotente; responde `{"revoked":true}`.
+- WebSocket `WSS /ws` (servicio separado `ws/`): solo primer plano, mensajes `{type:"status",estado,receivedAt}` o `{type:"status-unavailable",receivedAt}`. No sustituye el sondeo. Ver [push y WebSocket](push-websocket.md).
 - `POST /api/v1/session`: `{username,password}`. Origin requerido, HTTPS, máximo diez intentos por IP/5 min. Devuelve user y csrfToken. Cookie `__Host-sismo_session`, Secure, HttpOnly, SameSite=Strict, 8 horas; DB solo conserva SHA-256 del token criptográfico aleatorio de 256 bits.
 - `GET /api/v1/me`: cuenta efectiva y csrfToken. `DELETE /api/v1/session`: revoca la sesión.
 - `POST /api/v1/me/password`: `{currentPassword,password}`; mínimo 12 bytes/máximo 128, Argon2id 64 MiB/3 iteraciones. Revoca todas las sesiones de la cuenta.
@@ -54,4 +57,8 @@ Transacción completa o rollback; identidad `(gateway,node,boot,eventId)` única
 
 `POST /internal/v1/authorize`: `{session,operation,sectorId}`. Solo state/diagnostics, con sesión vigente, alcance y rol comprobados en DB; diagnostics requiere administrador. Respuesta no cacheable. No admite comandos ni confía en identidad humana declarada.
 
-Errores principales: 400 entrada/contrato, 401 sesión, 403 permisos/CSRF/origen, 404 ruta, 409 identidad/versión/último admin, 413 cuerpo, 429 login, 501 capacidad no implementada, 503 DB no disponible. No se exponen trazas ni secretos.
+Errores principales: 400 entrada/contrato, 401 sesión, 403 permisos/CSRF/origen, 404 ruta, 409 identidad/versión/último admin, 413 cuerpo, 429 login/registro push, 501 capacidad no implementada, 503 DB/push no disponible. No se exponen trazas ni secretos.
+
+## Notificaciones push
+
+Las transiciones autoritativas `NORMAL`/`ALERTA` de la ingesta y de la alerta manual se registran en `push_outbox` dentro de la misma transacción. `backend/bin/push-worker.php` reclama `push_deliveries`, envía FCM HTTP v1 con reintentos y elimina tokens `UNREGISTERED`. Un replay o una ingesta duplicada no crea otro push por `transition_key` único. El detalle de configuración, payload, worker, WSS y límites está en [push-websocket.md](push-websocket.md).

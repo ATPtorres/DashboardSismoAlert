@@ -5,6 +5,7 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 /// Notificaciones locales de máxima importancia para alertas.
 class NotificationService {
   static const String alarmChannelId = 'sismoalert_alarm_v1';
+  static const String infoChannelId = 'sismoalert_info_v1';
   static const int alarmNotificationId = 1001;
 
   final FlutterLocalNotificationsPlugin _plugin = FlutterLocalNotificationsPlugin();
@@ -29,6 +30,15 @@ class NotificationService {
       enableLights: true,
     );
     await android?.createNotificationChannel(channel);
+    const info = AndroidNotificationChannel(
+      infoChannelId,
+      'Estado del sistema',
+      description: 'Avisos de estado normal enviados por SismoAlert',
+      importance: Importance.defaultImportance,
+      playSound: false,
+      enableVibration: false,
+    );
+    await android?.createNotificationChannel(info);
     await android?.requestNotificationsPermission();
     _initialized = true;
   }

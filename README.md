@@ -1,6 +1,6 @@
 # SismoAlert Offline
 
-Panel local de vibraciones en español, sin dependencias de red en el navegador. HTML/CSS/JavaScript modular y Canvas; API PHP 8.4.14/PDO; MySQL 8.4.7/InnoDB. Dos roles: **USUARIO** y **ADMINISTRADOR**, con autorización efectiva por sector. Incluye además una **app Android (Flutter)** en `mobile/` que consume únicamente `GET /api/public/status`.
+Panel local de vibraciones en español, sin dependencias de red en el navegador. HTML/CSS/JavaScript modular y Canvas; API PHP 8.4.14/PDO; MySQL 8.4.7/InnoDB. Dos roles: **USUARIO** y **ADMINISTRADOR**, con autorización efectiva por sector. Incluye además una **app Android (Flutter)** en `mobile/` que consulta `GET /api/public/status`, recibe notificaciones FCM en segundo plano/terminada y usa un WebSocket solo en primer plano como aceleración.
 
 > Monitor experimental de vibraciones. No predice terremotos ni sustituye las alertas oficiales.
 
@@ -8,7 +8,7 @@ Panel local de vibraciones en español, sin dependencias de red en el navegador.
 
 Implementados y probados: frontend adaptable, estados independientes y caducidad, demostración explícita, sesiones HTTPS, cuentas/sectores/revocación, protección concurrente del último administrador, configuración versionada, auditoría, historial con filtros por tipo/fecha y exportación CSV/JSON, gráficas de escala adaptativa, ingesta transaccional e idempotente, índices de retención y auditoría de bajo volumen, copias/restauración de prueba y empaquetado de recursos estáticos.
 
-**Nuevo cliente móvil:** `mobile/` contiene una app Android Flutter para los ocupantes del edificio (estado, alarma visual/sonora/vibratoria, evacuación e información). No tiene login ni se conecta al ESP32: solo consulta la API pública del Dashboard, por lo que el backend, el firmware y el panel web no se modifican.
+**Nuevo cliente móvil:** `mobile/` contiene una app Android Flutter para los ocupantes del edificio (estado, alarma visual/sonora/vibratoria, evacuación e información). No tiene login ni se conecta al ESP32: consulta la API pública del Dashboard, recibe notificaciones FCM con la app en segundo plano/terminada y un WebSocket solo en primer plano. El sondeo sigue siendo la fuente autoritativa y el respaldo. No se requieren cambios en firmware ni en el panel web.
 
 **Integración de hardware V3:** el repositorio ahora incluye el firmware completo de la pareja **SismoAlert Integral V3** dentro de `firmware/` (`SismoAlert_Integral_V3_Emisor` y `SismoAlert_Integral_V3_Receptor`), junto con su protocolo binario compartido (`protocolo_v3.h`) y recursos embebidos. El emisor y el receptor ya fueron validados físicamente por el usuario sobre ESP32 con comunicación ESP-NOW cifrada. En paralelo, el recolector PHP en el PC (`tools/esp32-collector.php`) usa la **salida serial USB NDJSON del receptor como enlace principal** (lector `tools/serial-reader.ps1` con auto-detección de puerto) y consulta `http://192.168.4.1/api/estado` solo como **respaldo automático**; registra secuencias, eventos reales y el estado de conexión en MySQL/MariaDB y alimenta el dashboard autenticado. El panel web embebido del receptor y su señalización física permanecen autónomos e independientes. Para la ejecución integrada con el dashboard local se requiere aprovisionar el token en el equipo (`tools/provision-esp32.ps1`), configurar XAMPP o Docker y mantener el recolector activo. Véase [guía XAMPP + ESP32](xampp/README.md), [notas de integración](docs/integration-notes.md), [contrato NDJSON](docs/serial-ndjson.md) y [guía de pruebas del enlace serial](docs/test-serial.md).
 
@@ -89,16 +89,17 @@ Más detalles de instalación y pruebas físicas en [LEEME del Emisor](firmware/
 
 ## Aplicación móvil Android (Flutter)
 
-`mobile/` es una app Flutter para los ocupantes del edificio. No tiene login, registro, recuperación de contraseña ni conexión directa al ESP32: **solo** consulta `GET /api/public/status` cada 5 s (timeout 4 s) y al volver a primer plano. Requiere Flutter 3.22+ (Dart 3.4+), Android SDK 34 y JDK 17.
+`mobile/` es una app Flutter para los ocupantes del edificio. No tiene login, registro, recuperación de contraseña ni conexión directa al ESP32: consulta `GET /api/public/status` cada 5 s (timeout 4 s) y al volver a primer plano como fuente autoritativa y respaldo; además recibe notificaciones FCM en segundo plano/terminada y actualizaciones por WebSocket solo en primer plano. Requiere Flutter 3.22+ (Dart 3.4+), Android SDK 34 y JDK 17.
 
 - **Estado:** tarjeta principal de alto contraste con etiqueta e icono grandes; `NORMAL` (azul marino), `ALERTA` (rojo), `ALERTA_MANUAL` (naranja, tolerado por compatibilidad; hoy el backend reporta la manual como `ALERTA`), `SIN_ENLACE` (gris), `REFERENCIA` (azul) y `ERROR_SENSOR` (amarillo); valores desconocidos se muestran como `DESCONOCIDO`. La tarjeta indica conexión, fecha/hora de actualización y, sin red, el último estado guardado.
 - **Interfaz:** rediseño minimalista y plano (sin degradados) sobre fondo blanco `#FFFFFF`, texto oscuro `#111827`, azul marino `#0F172A` como color primario y amarillo `#FACC15`/`#EAB308` como acento. Optimizada para orientación vertical: barra superior con indicador de conexión, tarjetas con borde sutil, navegación inferior de tres pestañas (`Estado`, `Evacuar`, `Info`) y todos los textos visibles en español.
 - **Alarma** (solo `ALERTA`/`ALERTA_MANUAL`): pantalla completa pulsante, sonido local en bucle (`assets/audio/alarm.wav`), vibración nativa intensa (`VibrationEffect`), wake lock y notificación de máxima importancia con intent de pantalla completa (`res/raw/alarm.wav`). «Silenciar en este dispositivo» detiene sonido/vibración/notificación sin cerrar la pantalla roja; un nuevo tipo de alerta la reactiva. «Cómo evacuar» abre el plano sin detener la alarma.
 - **Evacuación:** plano embebido (`assets/images/evacuation_map.png`) con zoom e instrucciones en tarjetas, rotulado como «plano de referencia»; ambos recursos son reemplazables.
-- **Info:** versión, conexión, última actualización, última alerta y cambio de servidor (la URL por defecto se fija con `--dart-define=API_BASE_URL=...`), además del aviso de monitor experimental.
+- **Info:** versión, conexión, última actualización, última alerta, estado de las notificaciones push, interruptor para activarlas/desactivarlas y cambio de servidor (la URL por defecto se fija con `--dart-define=API_BASE_URL=...`), además del aviso de monitor experimental.
 - **Sin conexión:** muestra el último estado guardado con fecha (SharedPreferences) y no dispara la sirena por un estado antiguo.
 - **Requisitos del servidor:** HTTPS obligatorio fuera de loopback (`403 HTTPS_REQUIRED`), `Host` exacto según `APP_ORIGIN` (`403 HOST_REJECTED`) y certificado de confianza para el dispositivo. Para laboratorio existe `--dart-define=ALLOW_BAD_CERTS=true`, ignorado en release.
-- **Limitación:** sin push ni WebSockets, la detección depende de que la app esté ejecutándose.
+- **Push y WebSocket:** FCM entrega notificaciones con la app en segundo plano/terminada; el WebSocket independiente (`ws/`) actualiza solo con la app en primer plano. El sondeo cada 5 s sigue siendo la reconciliación autoritativa. `backend/bin/push-worker.php` envía el outbox FCM con reintentos e idempotencia.
+- **Limitación:** FCM y WebSocket son de **mejor esfuerzo** y no garantizan entrega ni puntualidad: dependen de red, certificado, permisos, ahorro de batería/Doze, force-stop y políticas del fabricante. El sondeo solo funciona con la app ejecutándose. Para alertas críticas se requieren las alarmas oficiales, la señalización física del receptor y un plan de evacuación.
 
 Compilación resumida (detalle, firma y solución de problemas en el [manual de la app móvil](mobile/MANUAL_COMPILACION.md)):
 
@@ -124,7 +125,7 @@ El último comando solicita una contraseña propia sin mostrarla y solo funciona
 
 El servidor escucha HTTPS en loopback, puerto 8443; la CA de desarrollo es `.local/tls/ca.crt`. Instale únicamente ese certificado público en el almacén de confianza del navegador de pruebas. No desactive TLS. La interfaz HTTP del puerto 8080 no acepta API ni credenciales. MySQL no publica puertos al host; su red Docker es interna y solo compartida con la API. La cuenta de ejecución tiene SELECT/INSERT/UPDATE/DELETE, no DDL. La instalación/migración usa una cuenta de operador distinta.
 
-`tools/setup.sh` puede repetirse: conserva secretos, certificados, cuentas e historial; aplica la migración inicial 001 y aplica 002 y 003 una sola vez según `schema_migrations`. No borre volúmenes para actualizar. Renueve certificados antes de expirar (90 días para el de desarrollo).
+`tools/setup.sh` puede repetirse: conserva secretos, certificados, cuentas e historial; aplica la migración inicial 001 y aplica 002, 003 y 004 una sola vez según `schema_migrations`. Añade `PUSH_TOKEN_KEY` a `.local/runtime.env` si falta. No borre volúmenes para actualizar. Renueve certificados antes de expirar (90 días para el de desarrollo). Las credenciales FCM van en `.local/push.env` o en el gestor de secretos, nunca en Git.
 
 ## Inicio rápido con XAMPP (Windows)
 
@@ -166,10 +167,12 @@ Resultados y límites: [reporte de pruebas](docs/test-report.md). Los 30 minutos
 - `tests/`: pruebas de dominio, HTTP/roles/MySQL y navegador.
 - `tools/`: instalación, construcción, empaquetado, lector serial USB (`serial-reader.ps1`) y recolector (`esp32-collector.php`).
 - `firmware/`: firmware completo **SismoAlert Integral V3** (`SismoAlert_Integral_V3_Emisor/` y `SismoAlert_Integral_V3_Receptor/` con protocolo V3 de 104 bytes, panel embebido y mapa offline) y notas base en `firmware/README.md`.
-- `mobile/`: app Android Flutter con interfaz minimalista (blanco, azul marino y amarillo) para estado, alarma, vibración, notificación, evacuación e info; consume solo `GET /api/public/status` y su manual está en `mobile/MANUAL_COMPILACION.md`.
+- `mobile/`: app Android Flutter con interfaz minimalista (blanco, azul marino y amarillo) para estado, alarma, vibración, notificación, evacuación e info; consulta `GET /api/public/status`, recibe FCM y usa WebSocket en primer plano. Su manual está en `mobile/MANUAL_COMPILACION.md`.
+- `ws/`: servicio Node independiente que retransmite solo el estado público por WSS a clientes en primer plano; no mantiene peticiones PHP abiertas ni lee tablas privadas.
+- `docs/push-websocket.md`: configuración de Firebase, secretos, endpoints de token, outbox/worker, WSS, pruebas, modelo de amenaza y limitaciones.
 - `xampp/`: esquema SQL (`install.sql`) y guía de despliegue en Apache/MariaDB con Windows (`README.md`).
 - `docs/specification.md`: especificación original entregada por el usuario.
 - `docs/serial-ndjson.md`: contrato estable de la salida serial USB del receptor (NDJSON) y estados de conexión.
 - `docs/test-serial.md`: instrucciones de prueba del enlace serial con los 11 criterios de aceptación.
 
-[Contrato API](docs/api-v1.md) · [Serial NDJSON](docs/serial-ndjson.md) · [Pruebas del enlace serial](docs/test-serial.md) · [App móvil](mobile/MANUAL_COMPILACION.md) · [Instalación y TLS](deploy/local-server.md) · [Copias y restauración](deploy/backup-restore.md) · [Plan de pruebas físicas](docs/test-plan.md)
+[Contrato API](docs/api-v1.md) · [Push y WebSocket](docs/push-websocket.md) · [Serial NDJSON](docs/serial-ndjson.md) · [Pruebas del enlace serial](docs/test-serial.md) · [App móvil](mobile/MANUAL_COMPILACION.md) · [Instalación y TLS](deploy/local-server.md) · [Copias y restauración](deploy/backup-restore.md) · [Plan de pruebas físicas](docs/test-plan.md)

@@ -5,3 +5,13 @@ services:
     environment:
       APP_ORIGIN: https://localhost:9443
       DEMO_ENABLED: 'true'
+      # Test-only key; never reuse it outside the disposable test stack.
+      PUSH_TOKEN_KEY: '0000000000000000000000000000000000000000000000000000000000000001'
+  push-worker:
+    environment:
+      PUSH_TOKEN_KEY: '0000000000000000000000000000000000000000000000000000000000000001'
+  ws:
+    ports: !override ['127.0.0.1:9444:8444']
+    environment:
+      APP_ORIGIN: https://localhost:9443
+      STATUS_HOST: localhost:9443

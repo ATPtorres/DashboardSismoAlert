@@ -4,6 +4,13 @@ plugins {
     id "dev.flutter.flutter-gradle-plugin"
 }
 
+// El archivo google-services.json no se versiona. Si existe, se aplica el
+// plugin de Firebase; si no, la app puede inicializar Firebase con las
+// opciones FIREBASE_* pasadas por --dart-define.
+if (file("google-services.json").exists()) {
+    apply plugin: "com.google.gms.google-services"
+}
+
 android {
     namespace = "com.sismoalert.sismoalert_mobile"
     compileSdk = 34

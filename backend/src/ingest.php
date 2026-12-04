@@ -1,5 +1,7 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__.'/core.php';
+require_once __DIR__.'/push.php';
 function validateLocation(mixed $loc): void {
     if($loc===null) return;
     if(!is_array($loc)||array_is_list($loc)) fail(400,'INVALID_LOCATION','Ubicación inválida.');
@@ -69,6 +71,7 @@ function handleInternal(string $path,string $method): never {
                 $row=query('SELECT id,content_hash FROM events WHERE gateway_id=? AND node_id=? AND node_boot_id=? AND event_id=?',[$gw['id'],$nodeRow['id'],$boot,$eventId])->fetch();
                 if(!hash_equals($row['content_hash'],$hash)) fail(409,'IDENTITY_CONFLICT','Identidad repetida con contenido diferente.');
                 $acks[]=['id'=>$eventId,'nodeId'=>$node,'nodeBootId'=>$boot,'storageId'=>(string)$row['id']];
+                recordPublicStatusTransition('EVENT:'.$gw['id'].':'.$eventId,'EVENT');
             } else {
                 noExtra($e,['nodeId','nodeBootId','sequence','origin','drill','receivedAtGatewayUptimeMs','valid','accelerationG','emitterUptimeMs','ageAtObservationMs','detectionState','link','sensorOK','referenceReady','changeG','gyroscopeDps','rssiDbm','eventNumber','confirmedEventNumber','noAck','locationSnapshot']);
                 if(!is_bool($e['valid']??null)) fail(400,'INVALID_MEASUREMENT','Validez requerida.');
@@ -95,6 +98,7 @@ function handleInternal(string $path,string $method): never {
                 $row=query('SELECT content_hash FROM telemetry_summaries WHERE node_id=? AND node_boot_id=? AND sequence=?',[$nodeRow['id'],$boot,$seq])->fetch();
                 if(!hash_equals($row['content_hash'],$hash)) fail(409,'IDENTITY_CONFLICT','Identidad repetida con contenido diferente.');
                 $acks[]=['nodeId'=>$node,'nodeBootId'=>$boot,'sequence'=>$seq];
+                recordPublicStatusTransition('SUMMARY:'.$gw['id'].':'.$node.':'.$boot.':'.$seq,'SUMMARY');
             }
         }
         if($isEvent) audit(null,$gw['sector_id'],'INGEST_EVENTS',$gw['id']);

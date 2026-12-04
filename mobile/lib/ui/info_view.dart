@@ -137,6 +137,36 @@ class _InfoViewState extends State<InfoView> {
                     ? '—'
                     : '${controller.lastAlertState!.label} · ${formatDateTime(controller.lastAlertTime)}',
               ),
+              const SizedBox(height: 12),
+              _InfoRow(
+                label: 'Actualización en vivo',
+                value: controller.liveConnected
+                    ? 'WebSocket conectado'
+                    : 'Sondeo cada 5 s',
+              ),
+              const SizedBox(height: 12),
+              _InfoRow(
+                label: 'Notificaciones push',
+                value: controller.pushStatusLabel,
+              ),
+              const SizedBox(height: 6),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text(
+                  'Recibir avisos en segundo plano',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: kNavy),
+                ),
+                subtitle: Text(
+                  controller.pushPermissionDenied
+                      ? 'Permiso denegado. Actívalo en los ajustes de Android.'
+                      : 'Alertas y regreso a normal enviadas por el servidor.',
+                  style: const TextStyle(fontSize: 12, color: kGrayText),
+                ),
+                value: controller.pushEnabled,
+                onChanged: (value) {
+                  controller.setPushEnabled(value);
+                },
+              ),
               if (controller.displayState == SystemState.unknown) ...[
                 const SizedBox(height: 12),
                 _InfoRow(

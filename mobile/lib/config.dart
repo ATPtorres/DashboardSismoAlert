@@ -9,7 +9,25 @@ class AppConfig {
     defaultValue: 'https://sismoalert.local',
   );
 
+  /// WSS independiente para actualizaciones en primer plano. Si se deja vacío
+  /// se deduce del host de la API y del puerto WS_PORT. El sondeo sigue activo
+  /// como respaldo aunque el WebSocket esté deshabilitado o caído.
+  static const String wsUrl = String.fromEnvironment(
+    'WS_URL',
+    defaultValue: '',
+  );
+  static const int wsPort = int.fromEnvironment('WS_PORT', defaultValue: 8444);
+  static const String wsPath = String.fromEnvironment(
+    'WS_PATH',
+    defaultValue: '/ws',
+  );
+  static const bool wsEnabled = bool.fromEnvironment(
+    'WS_ENABLED',
+    defaultValue: true,
+  );
+
   static const String appName = 'SismoAlert';
   static const Duration pollInterval = Duration(seconds: 5);
   static const Duration requestTimeout = Duration(seconds: 4);
+  static const Duration liveStatusTimeout = Duration(seconds: 4);
 }

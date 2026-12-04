@@ -3,30 +3,41 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../config.dart';
+import '../models/live_update.dart';
+import '../models/push_update.dart';
 import '../models/stored_status.dart';
 import '../models/system_state.dart';
 import '../services/alarm_service.dart';
 import '../services/api_client.dart';
+import '../services/live_status_client.dart';
 import '../services/local_store.dart';
+import '../services/push_coordinator.dart';
+import '../services/push_event_gate.dart';
 
-/// Estado central de la app: consulta periódica, estado mostrado, conectividad
-/// y control de la alarma.
+/// Estado central de la app: consulta periódica, estado mostrado, conectividad,
+/// alarma, WebSocket de primer plano y eventos push. El sondeo HTTP sigue
+/// siendo el respaldo y la reconciliación autoritativa.
 class StatusController extends ChangeNotifier {
   StatusController({
     required ApiClient api,
     required LocalStore store,
-    required AlarmService alarm,
+    required AlarmRunner alarm,
+    LiveStatusClient? live,
   })  : _api = api,
         _store = store,
-        _alarm = alarm;
+        _alarm = alarm,
+        _live = live;
 
   final ApiClient _api;
   final LocalStore _store;
-  final AlarmService _alarm;
+  final AlarmRunner _alarm;
+  LiveStatusClient? _live;
+  PushCoordinator? _push;
 
   Timer? _timer;
   bool _polling = false;
   bool _disposed = false;
+  bool _foreground = true;
 
   SystemState? _serverState;
   DateTime? _lastUpdate;
@@ -39,6 +50,9 @@ class StatusController extends ChangeNotifier {
   bool _alarmSilenced = false;
 
   String _baseUrl = '';
+  bool _liveConnected = false;
+  PushEventGate _pushGate = PushEventGate();
+  final LiveUpdateGate _liveGate = LiveUpdateGate();
 
   // --- Consultas de solo lectura -------------------------------------------
 
@@ -52,6 +66,10 @@ class StatusController extends ChangeNotifier {
   SystemState? get alarmState => _activeAlarmState;
   bool get alarmSilenced => _alarmSilenced;
   bool get alarmActive => _activeAlarmState != null && !_alarmSilenced;
+  bool get liveConnected => _liveConnected;
+  bool get pushEnabled => _push?.enabled ?? false;
+  bool get pushPermissionDenied => _push?.permissionDenied ?? false;
+  String get pushStatusLabel => _push?.statusLabel ?? 'No configuradas';
 
   StoredStatus _storedStatus = StoredStatus.empty;
 
@@ -68,12 +86,26 @@ class StatusController extends ChangeNotifier {
     _lastUpdate = stored.lastUpdate;
     _lastAlertState = stored.lastAlertState;
     _lastAlertTime = stored.lastAlertTime;
+    final lastEvent = await _store.loadLastPushEventId();
+    final lastSequence = await _store.loadLastPushSequence();
+    final background = await _store.loadBackgroundPush();
+    final backgroundEvent = background?['eventId'];
+    _pushGate = PushEventGate(
+      lastEventId: lastEvent ?? (backgroundEvent is String ? backgroundEvent : null),
+      lastSequence: lastSequence,
+    );
     _notify();
+  }
+
+  void attachPush(PushCoordinator push) {
+    _push = push;
   }
 
   void start() {
     _timer?.cancel();
     unawaited(refresh());
+    if (_foreground) _startLive();
+    unawaited(_push?.start());
     _timer = Timer.periodic(AppConfig.pollInterval, (_) => unawaited(refresh()));
   }
 
@@ -86,22 +118,7 @@ class StatusController extends ChangeNotifier {
       if (_disposed) return;
       _serverState = state;
       _online = true;
-      _lastUpdate = DateTime.now();
-      try {
-        await _store.saveStatus(state, _lastUpdate!);
-        _storedStatus = StoredStatus(
-          state: state,
-          lastUpdate: _lastUpdate,
-          lastAlertState: state.triggersAlarm ? state : _lastAlertState,
-          lastAlertTime: state.triggersAlarm ? _lastUpdate : _lastAlertTime,
-        );
-        if (state.triggersAlarm) {
-          _lastAlertState = state;
-          _lastAlertTime = _lastUpdate;
-        }
-      } catch (_) {
-        // Si falla el guardado local, se mantiene el estado en memoria.
-      }
+      await _persistState(state, DateTime.now());
       _applyAlarm(state, fresh: true);
     } catch (_) {
       if (_disposed) return;
@@ -110,6 +127,93 @@ class StatusController extends ChangeNotifier {
     } finally {
       _polling = false;
       _notify();
+    }
+  }
+
+  /// Mensaje FCM en primer plano: actualiza la UI de inmediato y luego
+  /// reconcilia con la API. Un duplicado solo provoca reconciliación.
+  void applyPushUpdate(PushUpdate update) {
+    if (_disposed) return;
+    if (!_pushGate.accept(update, lastAuthoritativeUpdate: _lastUpdate)) {
+      unawaited(refresh());
+      return;
+    }
+    final state = update.manual && update.state == SystemState.alert
+        ? SystemState.manualAlert
+        : update.state;
+    _serverState = state;
+    _online = true;
+    _applyAlarm(state, fresh: true);
+    unawaited(_persistState(state, DateTime.now()));
+    unawaited(_store.savePushCursor(update.eventId, update.sequence));
+    _notify();
+    unawaited(refresh());
+  }
+
+  /// Apertura desde una notificación: nunca se aplica como estado nuevo; se
+  /// consulta la fuente autoritativa. Si no hay red, se conserva lo guardado.
+  Future<void> handlePushOpened(PushUpdate update) async {
+    if (_disposed) return;
+    _pushGate.markSeen(update);
+    unawaited(_store.savePushCursor(update.eventId, update.sequence));
+    await refresh();
+  }
+
+  /// Estado recibido por WebSocket de primer plano. Es el mismo `estado`
+  /// público del backend, sin datos privados. El sondeo sigue reconciliando.
+  void applyLiveUpdate(LiveUpdate update) {
+    if (_disposed || !_liveGate.accept(update)) return;
+    final state = update.state;
+    _serverState = state;
+    _online = true;
+    _applyAlarm(state, fresh: true);
+    unawaited(_persistState(state, DateTime.now()));
+    _notify();
+  }
+
+  void setForeground(bool foreground) {
+    if (_foreground == foreground) return;
+    _foreground = foreground;
+    if (foreground) {
+      _startLive();
+      unawaited(refresh());
+    } else {
+      _live?.stop();
+    }
+    _notify();
+  }
+
+  void _startLive() {
+    if (!AppConfig.wsEnabled || _disposed) return;
+    final live = _live ??= LiveStatusClient(
+      uriProvider: _api.liveStatusUri,
+      onUpdate: applyLiveUpdate,
+      onStateChanged: _onLiveState,
+    );
+    live.start();
+  }
+
+  void _onLiveState(bool connected) {
+    _liveConnected = connected;
+    _notify();
+  }
+
+  Future<void> _persistState(SystemState state, DateTime when) async {
+    _lastUpdate = when;
+    if (state.triggersAlarm) {
+      _lastAlertState = state;
+      _lastAlertTime = when;
+    }
+    _storedStatus = StoredStatus(
+      state: state,
+      lastUpdate: when,
+      lastAlertState: _lastAlertState,
+      lastAlertTime: _lastAlertTime,
+    );
+    try {
+      await _store.saveStatus(state, when);
+    } catch (_) {
+      // Si falla el guardado local, se mantiene el estado en memoria.
     }
   }
 
@@ -129,16 +233,32 @@ class StatusController extends ChangeNotifier {
   }
 
   Future<void> updateServerUrl(String url) async {
+    final push = _push;
+    if (push != null) await push.unregister();
+    _live?.stop();
+    _liveConnected = false;
     _api.configureBaseUrl(url);
     _baseUrl = _api.baseUrl;
+    _pushGate = PushEventGate();
+    _liveGate.reset();
+    _serverState = null;
+    _lastUpdate = null;
+    _online = false;
     try {
       await _store.saveServerUrl(_baseUrl);
     } catch (_) {}
-    _serverState = null;
-    _online = false;
+    if (push != null) await push.start(force: true);
+    if (_foreground) _startLive();
     _notify();
     await refresh();
   }
+
+  Future<void> setPushEnabled(bool value) async {
+    await _push?.setEnabled(value);
+    _notify();
+  }
+
+  void notifyExternalChange() => _notify();
 
   void _applyAlarm(SystemState? state, {required bool fresh}) {
     // Sin datos nuevos (sin conexión) se conserva la alarma vigente: no se
@@ -165,6 +285,8 @@ class StatusController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _timer?.cancel();
+    unawaited(_live?.dispose());
+    unawaited(_push?.dispose());
     super.dispose();
   }
 }

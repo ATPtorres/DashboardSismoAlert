@@ -5,9 +5,17 @@ import '../models/system_state.dart';
 import 'notification_service.dart';
 import 'vibration_channel.dart';
 
+/// Interfaz de alarma para desacoplar el controlador de audio/vibración y
+/// permitir pruebas sin canales de plataforma.
+abstract class AlarmRunner {
+  bool get isRunning;
+  Future<void> start(SystemState state);
+  Future<void> stop();
+}
+
 /// Coordina sonido local en bucle, vibración intensa, pantalla encendida y la
 /// notificación prioritaria mientras hay una alerta activa.
-class AlarmService {
+class AlarmService implements AlarmRunner {
   AlarmService(this._notifications);
 
   final NotificationService _notifications;
@@ -15,8 +23,10 @@ class AlarmService {
   final VibrationChannel _vibration = VibrationChannel();
 
   bool _running = false;
+  @override
   bool get isRunning => _running;
 
+  @override
   Future<void> start(SystemState state) async {
     if (_running) {
       await _safe(() => _notifications.showAlarm(title: _title(state), body: state.message));
@@ -33,6 +43,7 @@ class AlarmService {
     await _safe(() => _notifications.showAlarm(title: _title(state), body: state.message));
   }
 
+  @override
   Future<void> stop() async {
     _running = false;
     await _safe(_player.stop);

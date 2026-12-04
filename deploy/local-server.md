@@ -29,8 +29,39 @@ No abrir este stack de desarrollo a internet ni reenviar puertos. Para PC conect
 
 No se incluye una supuesta configuración de pasarela en firmware sin conocer su servidor HTTP/TLS ni librerías. `docs/integration-notes.md` enumera las condiciones para implementarla. No hay credenciales de hardware por defecto.
 
+## Notificaciones push y WebSocket
+
+`compose.yaml` incluye dos servicios adicionales:
+
+- `push-worker`: procesa `push_outbox` y envía FCM HTTP v1. Requiere
+  `.local/push.env` con las credenciales de la cuenta de servicio y
+  `PUSH_TOKEN_KEY`. Sin credenciales solo registra un aviso y espera; no afecta
+  a la API ni a la app.
+- `ws`: retransmite el estado público por WSS a clientes en primer plano.
+  Consulta `STATUS_URL` por HTTPS con `STATUS_HOST`/`STATUS_CA` y no lee MySQL.
+
+Comprobaciones:
+
+```sh
+docker compose ps
+docker compose logs --tail=50 push-worker
+docker compose logs --tail=50 ws
+curl --fail --cacert .local/tls/ca.crt https://localhost:8443/api/public/status
+```
+
+`tools/setup.sh` añade `PUSH_TOKEN_KEY` a `.local/runtime.env` y aplica la
+migración 004. La clave de prueba de `deploy/test.yaml` no debe reutilizarse.
+Para LAN, el certificado WSS debe incluir el SAN del nombre/IP que usa el móvil;
+el certificado de desarrollo solo cubre localhost. Ver
+[push y WebSocket](../docs/push-websocket.md).
+
+El worker necesita salida HTTPS a `fcm.googleapis.com` y
+`oauth2.googleapis.com`. El servicio `ws` está en la red `frontend` para llegar
+a `app` y para aceptar conexiones; no publicar MySQL ni abrir el WSS directamente
+a Internet sin proxy TLS.
+
 ## Mantenimiento
 
-Ejecutar `docker compose exec -T app php /app/backend/bin/retention.php` cada hora mediante el programador local: elimina hasta 1000 filas por tabla y ejecución, resúmenes de más de 7 días y eventos/auditoría de más de 90 días. También limpia sesiones/intentos vencidos. Dimensionar intervalo/lotes con disco e índices antes de producción: el script no garantiza retención bajo cualquier tasa de ingreso. No registrar muestras rápidas por defecto. Supervisar crecimiento, colas y descartes en el receptor cuando se integre.
+Ejecutar `docker compose exec -T app php /app/backend/bin/retention.php` cada hora mediante el programador local: elimina hasta 1000 filas por tabla y ejecución, resúmenes de más de 7 días y eventos/auditoría de más de 90 días. También limpia sesiones/intentos vencidos y, si existe la migración 004, tokens revocados, entregas antiguas y outbox ya procesado. Dimensionar intervalo/lotes con disco e índices antes de producción: el script no garantiza retención bajo cualquier tasa de ingreso. No registrar muestras rápidas por defecto. Supervisar crecimiento, colas y descartes en el receptor cuando se integre.
 
 No se habilitó HSTS en desarrollo; hacerlo únicamente después de validar identidad y confianza del despliegue físico. La versión final requiere revisión de seguridad y medición de recursos bajo carga, no solo estas pruebas funcionales.

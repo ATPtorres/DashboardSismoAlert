@@ -6,3 +6,11 @@ node_modules/
 
 # XAMPP local credentials
 /backend/config/xampp.local.php
+
+# Firebase Android client config (do not version environment-specific files)
+mobile/android/app/google-services.json
+
+# Local tooling
+__pycache__/
+*.pyc
+**/.vscode/
