@@ -163,7 +163,7 @@ ThemeData buildAppTheme() {
         borderSide: const BorderSide(color: kNavy, width: 1.6),
       ),
     ),
-    dialogTheme: DialogTheme(
+    dialogTheme: DialogThemeData(
       backgroundColor: kSurface,
       surfaceTintColor: Colors.transparent,
       elevation: 0,

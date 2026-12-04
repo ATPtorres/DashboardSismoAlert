@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math';
+import 'dart:math' as math;
 
 import 'package:web_socket_channel/io.dart';
 
@@ -34,9 +34,9 @@ class ReconnectBackoff {
   final Duration max;
 
   Duration delay(int attempt) {
-    final exponent = min(5, max(0, attempt));
+    final exponent = math.min(5, math.max(0, attempt));
     final milliseconds = base.inMilliseconds * (1 << exponent);
-    return Duration(milliseconds: min(milliseconds, max.inMilliseconds));
+    return Duration(milliseconds: math.min(milliseconds, max.inMilliseconds));
   }
 }
 
@@ -170,7 +170,7 @@ class LiveStatusClient {
     if (!_enabled) return;
     _retryTimer?.cancel();
     final delay = _retryDelay(_attempt);
-    _attempt = min(5, _attempt + 1);
+    _attempt = math.min(5, _attempt + 1);
     _retryTimer = Timer(delay, () {
       _retryTimer = null;
       unawaited(_connect());
