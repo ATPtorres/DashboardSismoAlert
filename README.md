@@ -91,10 +91,11 @@ Más detalles de instalación y pruebas físicas en [LEEME del Emisor](firmware/
 
 `mobile/` es una app Flutter para los ocupantes del edificio. No tiene login, registro, recuperación de contraseña ni conexión directa al ESP32: **solo** consulta `GET /api/public/status` cada 5 s (timeout 4 s) y al volver a primer plano. Requiere Flutter 3.22+ (Dart 3.4+), Android SDK 34 y JDK 17.
 
-- **Estado:** tarjeta de color con `NORMAL` (verde), `ALERTA` (rojo), `ALERTA_MANUAL` (naranja, tolerado por compatibilidad; hoy el backend reporta la manual como `ALERTA`), `SIN_ENLACE` (gris), `REFERENCIA` y `ERROR_SENSOR`; valores desconocidos se muestran como `DESCONOCIDO`.
+- **Estado:** tarjeta principal de alto contraste con etiqueta e icono grandes; `NORMAL` (azul marino), `ALERTA` (rojo), `ALERTA_MANUAL` (naranja, tolerado por compatibilidad; hoy el backend reporta la manual como `ALERTA`), `SIN_ENLACE` (gris), `REFERENCIA` (azul) y `ERROR_SENSOR` (amarillo); valores desconocidos se muestran como `DESCONOCIDO`. La tarjeta indica conexión, fecha/hora de actualización y, sin red, el último estado guardado.
+- **Interfaz:** rediseño minimalista y plano (sin degradados) sobre fondo blanco `#FFFFFF`, texto oscuro `#111827`, azul marino `#0F172A` como color primario y amarillo `#FACC15`/`#EAB308` como acento. Optimizada para orientación vertical: barra superior con indicador de conexión, tarjetas con borde sutil, navegación inferior de tres pestañas (`Estado`, `Evacuar`, `Info`) y todos los textos visibles en español.
 - **Alarma** (solo `ALERTA`/`ALERTA_MANUAL`): pantalla completa pulsante, sonido local en bucle (`assets/audio/alarm.wav`), vibración nativa intensa (`VibrationEffect`), wake lock y notificación de máxima importancia con intent de pantalla completa (`res/raw/alarm.wav`). «Silenciar en este dispositivo» detiene sonido/vibración/notificación sin cerrar la pantalla roja; un nuevo tipo de alerta la reactiva. «Cómo evacuar» abre el plano sin detener la alarma.
-- **Evacuación:** plano embebido (`assets/images/evacuation_map.png`) con zoom e instrucciones; ambos recursos son reemplazables.
-- **Info:** versión, conexión, última actualización, última alerta y cambio de servidor (la URL por defecto se fija con `--dart-define=API_BASE_URL=...`).
+- **Evacuación:** plano embebido (`assets/images/evacuation_map.png`) con zoom e instrucciones en tarjetas, rotulado como «plano de referencia»; ambos recursos son reemplazables.
+- **Info:** versión, conexión, última actualización, última alerta y cambio de servidor (la URL por defecto se fija con `--dart-define=API_BASE_URL=...`), además del aviso de monitor experimental.
 - **Sin conexión:** muestra el último estado guardado con fecha (SharedPreferences) y no dispara la sirena por un estado antiguo.
 - **Requisitos del servidor:** HTTPS obligatorio fuera de loopback (`403 HTTPS_REQUIRED`), `Host` exacto según `APP_ORIGIN` (`403 HOST_REJECTED`) y certificado de confianza para el dispositivo. Para laboratorio existe `--dart-define=ALLOW_BAD_CERTS=true`, ignorado en release.
 - **Limitación:** sin push ni WebSockets, la detección depende de que la app esté ejecutándose.
@@ -165,7 +166,7 @@ Resultados y límites: [reporte de pruebas](docs/test-report.md). Los 30 minutos
 - `tests/`: pruebas de dominio, HTTP/roles/MySQL y navegador.
 - `tools/`: instalación, construcción, empaquetado, lector serial USB (`serial-reader.ps1`) y recolector (`esp32-collector.php`).
 - `firmware/`: firmware completo **SismoAlert Integral V3** (`SismoAlert_Integral_V3_Emisor/` y `SismoAlert_Integral_V3_Receptor/` con protocolo V3 de 104 bytes, panel embebido y mapa offline) y notas base en `firmware/README.md`.
-- `mobile/`: app Android Flutter (estado, alarma, vibración, notificación, evacuación, info) que consume solo `GET /api/public/status`; manual en `mobile/MANUAL_COMPILACION.md`.
+- `mobile/`: app Android Flutter con interfaz minimalista (blanco, azul marino y amarillo) para estado, alarma, vibración, notificación, evacuación e info; consume solo `GET /api/public/status` y su manual está en `mobile/MANUAL_COMPILACION.md`.
 - `xampp/`: esquema SQL (`install.sql`) y guía de despliegue en Apache/MariaDB con Windows (`README.md`).
 - `docs/specification.md`: especificación original entregada por el usuario.
 - `docs/serial-ndjson.md`: contrato estable de la salida serial USB del receptor (NDJSON) y estados de conexión.

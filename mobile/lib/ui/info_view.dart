@@ -23,24 +23,31 @@ class _InfoViewState extends State<InfoView> {
   Widget build(BuildContext context) {
     final controller = widget.controller;
     return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
+      padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
       children: [
         Center(
           child: Column(
             children: [
               Container(
-                padding: const EdgeInsets.all(18),
+                width: 76,
+                height: 76,
                 decoration: BoxDecoration(
-                  color: kGreen.withOpacity(0.12),
-                  shape: BoxShape.circle,
+                  color: kNavy,
+                  borderRadius: BorderRadius.circular(22),
                 ),
-                child: const Icon(Icons.verified_user, color: kGreen, size: 48),
+                child: const Icon(Icons.verified_user, color: kYellow, size: 38),
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 14),
               const Text(
                 AppConfig.appName,
-                style: TextStyle(fontSize: 26, fontWeight: FontWeight.w800),
+                style: TextStyle(
+                  fontSize: 24,
+                  fontWeight: FontWeight.w900,
+                  letterSpacing: -0.4,
+                  color: kNavy,
+                ),
               ),
+              const SizedBox(height: 8),
               FutureBuilder<PackageInfo>(
                 future: _packageInfo,
                 builder: (context, snapshot) {
@@ -48,46 +55,82 @@ class _InfoViewState extends State<InfoView> {
                   final version = info == null
                       ? '—'
                       : 'Versión ${info.version} (${info.buildNumber})';
-                  return Text(
-                    version,
-                    style: const TextStyle(fontSize: 14, color: kGray),
+                  return Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: kSurfaceMuted,
+                      borderRadius: BorderRadius.circular(30),
+                      border: Border.all(color: kLine),
+                    ),
+                    child: Text(
+                      version,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: kGrayText,
+                      ),
+                    ),
                   );
                 },
               ),
             ],
           ),
         ),
-        const SizedBox(height: 24),
+        const SizedBox(height: 28),
         Container(
           padding: const EdgeInsets.all(18),
           decoration: BoxDecoration(
-            color: Colors.white,
+            color: kSurface,
             borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: kLine),
           ),
           child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              const Text(
+                'CONEXIÓN',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 1.2,
+                  color: kGrayText,
+                ),
+              ),
+              const SizedBox(height: 12),
               Row(
                 children: [
                   Container(
-                    width: 12,
-                    height: 12,
+                    width: 10,
+                    height: 10,
                     decoration: BoxDecoration(
                       color: controller.online ? kGreen : kRed,
                       shape: BoxShape.circle,
                     ),
                   ),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 9),
                   Text(
                     controller.online ? 'Conectado al servidor' : 'Sin conexión',
-                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                      color: kNavy,
+                    ),
                   ),
                 ],
               ),
-              const Divider(height: 24),
-              _InfoRow(label: 'Servidor', value: controller.baseUrl.isEmpty ? '—' : controller.baseUrl),
-              const SizedBox(height: 10),
-              _InfoRow(label: 'Última actualización', value: formatDateTime(controller.lastUpdate)),
-              const SizedBox(height: 10),
+              const SizedBox(height: 14),
+              const Divider(height: 1),
+              const SizedBox(height: 14),
+              _InfoRow(
+                label: 'Servidor',
+                value: controller.baseUrl.isEmpty ? '—' : controller.baseUrl,
+              ),
+              const SizedBox(height: 12),
+              _InfoRow(
+                label: 'Última actualización',
+                value: formatDateTime(controller.lastUpdate),
+              ),
+              const SizedBox(height: 12),
               _InfoRow(
                 label: 'Última alerta',
                 value: controller.lastAlertState == null
@@ -95,35 +138,58 @@ class _InfoViewState extends State<InfoView> {
                     : '${controller.lastAlertState!.label} · ${formatDateTime(controller.lastAlertTime)}',
               ),
               if (controller.displayState == SystemState.unknown) ...[
-                const SizedBox(height: 10),
-                _InfoRow(label: 'Estado recibido', value: 'No reconocido por la app'),
+                const SizedBox(height: 12),
+                _InfoRow(
+                  label: 'Estado recibido',
+                  value: 'No reconocido por la app',
+                ),
               ],
             ],
           ),
         ),
-        const SizedBox(height: 16),
-        FilledButton.icon(
-          style: FilledButton.styleFrom(
-            padding: const EdgeInsets.symmetric(vertical: 16),
+        const SizedBox(height: 20),
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton.icon(
+            onPressed: controller.refresh,
+            icon: const Icon(Icons.refresh, size: 20),
+            label: const Text('Actualizar ahora'),
           ),
-          onPressed: controller.refresh,
-          icon: const Icon(Icons.refresh),
-          label: const Text('Actualizar ahora'),
         ),
         const SizedBox(height: 10),
-        OutlinedButton.icon(
-          style: OutlinedButton.styleFrom(
-            padding: const EdgeInsets.symmetric(vertical: 16),
+        SizedBox(
+          width: double.infinity,
+          child: OutlinedButton.icon(
+            onPressed: () => _editServer(context, controller),
+            icon: const Icon(Icons.dns, size: 20),
+            label: const Text('Cambiar servidor'),
           ),
-          onPressed: () => _editServer(context, controller),
-          icon: const Icon(Icons.dns),
-          label: const Text('Cambiar servidor'),
         ),
-        const SizedBox(height: 24),
-        const Text(
-          'Monitor experimental de vibraciones. No predice terremotos ni sustituye las alertas oficiales.',
-          textAlign: TextAlign.center,
-          style: TextStyle(fontSize: 12, color: kGray, height: 1.4),
+        const SizedBox(height: 26),
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: kYellowSoft,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: kYellow),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Icon(Icons.info_outline, color: kNavy, size: 20),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Monitor experimental de vibraciones. No predice terremotos ni sustituye las alertas oficiales.',
+                  style: TextStyle(
+                    fontSize: 12,
+                    height: 1.4,
+                    color: kNavy.withOpacity(0.82),
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ],
     );
@@ -180,20 +246,24 @@ class _InfoRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
+    return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        SizedBox(
-          width: 150,
-          child: Text(
-            label,
-            style: const TextStyle(fontSize: 14, color: kGray, fontWeight: FontWeight.w600),
+        Text(
+          label,
+          style: const TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+            color: kGrayText,
           ),
         ),
-        Expanded(
-          child: Text(
-            value,
-            style: const TextStyle(fontSize: 14, color: Color(0xFF1F2937)),
+        const SizedBox(height: 2),
+        Text(
+          value,
+          style: const TextStyle(
+            fontSize: 14,
+            height: 1.35,
+            color: kDarkText,
           ),
         ),
       ],

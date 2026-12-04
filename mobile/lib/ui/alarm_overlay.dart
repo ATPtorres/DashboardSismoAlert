@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
 
 import '../models/system_state.dart';
+import '../theme.dart';
 import 'format.dart';
 
-/// Pantalla completa de alarma: fondo del color del estado (rojo o naranja),
+/// Pantalla completa de alarma: fondo sólido del color del estado (rojo o naranja),
 /// texto grande, icono pulsante y accesos a evacuación / silencio.
 class AlarmOverlay extends StatefulWidget {
   const AlarmOverlay({
@@ -27,7 +28,7 @@ class _AlarmOverlayState extends State<AlarmOverlay>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 900),
+    duration: const Duration(milliseconds: 1100),
   )..repeat(reverse: true);
 
   @override
@@ -39,7 +40,7 @@ class _AlarmOverlayState extends State<AlarmOverlay>
   @override
   Widget build(BuildContext context) {
     final color = widget.state.color;
-    final pulse = Tween<double>(begin: 0.86, end: 1.12).animate(
+    final pulse = Tween<double>(begin: 0.94, end: 1.06).animate(
       CurvedAnimation(parent: _controller, curve: Curves.easeInOut),
     );
 
@@ -54,63 +55,111 @@ class _AlarmOverlayState extends State<AlarmOverlay>
                 child: ConstrainedBox(
                   constraints: BoxConstraints(minHeight: constraints.maxHeight),
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+                    padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 7,
+                          ),
+                          decoration: BoxDecoration(
+                            border: Border.all(
+                              color: Colors.white.withOpacity(0.45),
+                            ),
+                            borderRadius: BorderRadius.circular(30),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 7,
+                                height: 7,
+                                decoration: const BoxDecoration(
+                                  color: kYellow,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                              const SizedBox(width: 7),
+                              const Text(
+                                'ALERTA ACTIVA',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: 1.4,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 28),
                         ScaleTransition(
                           scale: pulse,
-                          child: Icon(widget.state.icon, size: 120, color: Colors.white),
+                          child: Container(
+                            width: 132,
+                            height: 132,
+                            decoration: BoxDecoration(
+                              color: Colors.white.withOpacity(0.14),
+                              shape: BoxShape.circle,
+                            ),
+                            child: Icon(
+                              widget.state.icon,
+                              size: 68,
+                              color: Colors.white,
+                            ),
+                          ),
                         ),
-                        const SizedBox(height: 16),
+                        const SizedBox(height: 22),
                         FittedBox(
                           fit: BoxFit.scaleDown,
                           child: Text(
                             widget.state.label,
                             textAlign: TextAlign.center,
                             style: const TextStyle(
-                              fontSize: 64,
+                              fontSize: 54,
                               fontWeight: FontWeight.w900,
                               color: Colors.white,
-                              letterSpacing: 2,
+                              letterSpacing: 0.5,
                               height: 1.0,
                             ),
                           ),
                         ),
-                        const SizedBox(height: 14),
+                        const SizedBox(height: 12),
                         Text(
                           widget.state.message,
                           textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            fontSize: 24,
+                          style: TextStyle(
+                            fontSize: 19,
                             fontWeight: FontWeight.w600,
-                            color: Colors.white,
-                            height: 1.25,
+                            color: Colors.white.withOpacity(0.95),
+                            height: 1.3,
                           ),
                         ),
-                        const SizedBox(height: 14),
+                        const SizedBox(height: 12),
                         Text(
                           'Última actualización: ${formatTime(widget.lastUpdate)}',
                           style: TextStyle(
-                            fontSize: 15,
-                            color: Colors.white.withOpacity(0.92),
+                            fontSize: 13,
+                            color: Colors.white.withOpacity(0.8),
                           ),
                         ),
-                        const SizedBox(height: 30),
+                        const SizedBox(height: 32),
                         SizedBox(
                           width: double.infinity,
                           child: FilledButton.icon(
                             style: FilledButton.styleFrom(
-                              backgroundColor: Colors.white,
-                              foregroundColor: color,
+                              backgroundColor: kYellow,
+                              foregroundColor: kNavy,
                               padding: const EdgeInsets.symmetric(vertical: 18),
                               textStyle: const TextStyle(
-                                fontSize: 20,
+                                fontSize: 17,
                                 fontWeight: FontWeight.w800,
                               ),
                             ),
                             onPressed: widget.onEvacuate,
-                            icon: const Icon(Icons.directions_run, size: 28),
+                            icon: const Icon(Icons.directions_run, size: 24),
                             label: const Text('Cómo evacuar'),
                           ),
                         ),
@@ -120,25 +169,28 @@ class _AlarmOverlayState extends State<AlarmOverlay>
                           child: OutlinedButton.icon(
                             style: OutlinedButton.styleFrom(
                               foregroundColor: Colors.white,
-                              side: const BorderSide(color: Colors.white, width: 2),
+                              side: BorderSide(
+                                color: Colors.white.withOpacity(0.85),
+                                width: 1.5,
+                              ),
                               padding: const EdgeInsets.symmetric(vertical: 16),
                               textStyle: const TextStyle(
-                                fontSize: 18,
-                                fontWeight: FontWeight.w600,
+                                fontSize: 15,
+                                fontWeight: FontWeight.w700,
                               ),
                             ),
                             onPressed: widget.onSilence,
-                            icon: const Icon(Icons.volume_off),
+                            icon: const Icon(Icons.volume_off, size: 20),
                             label: const Text('Silenciar en este dispositivo'),
                           ),
                         ),
-                        const SizedBox(height: 14),
+                        const SizedBox(height: 20),
                         Text(
                           'Mantén la calma. No uses elevadores.',
                           textAlign: TextAlign.center,
                           style: TextStyle(
-                            fontSize: 15,
-                            color: Colors.white.withOpacity(0.92),
+                            fontSize: 13,
+                            color: Colors.white.withOpacity(0.8),
                           ),
                         ),
                       ],
