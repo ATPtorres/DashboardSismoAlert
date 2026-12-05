@@ -70,6 +70,46 @@ try {
         }
         reply($state);
     }
+    if($path==='/api/v1/telemetry' && $method==='GET') {
+        // Ventana de alta frecuencia para la gráfica: devuelve todas las muestras
+        // persistidas (hasta 4 Hz) en lugar de solo la última lectura.
+        $after=$_GET['after']??'';
+        if(!is_string($after)||($after!==''&&!preg_match('/^\d{1,20}$/D',$after))) fail(400,'INVALID_CURSOR','Cursor inválido.');
+        $initial=$after==='';
+        $items=[];
+        if(count($u['sectors'])===0) reply(['items'=>[],'initial'=>$initial,'nextCursor'=>$after,'windowMs'=>60000,'maxPoints'=>240]);
+        $marks=implode(',',array_fill(0,count($u['sectors']),'?'));
+        $base="FROM telemetry_summaries ts JOIN nodes n ON n.id=ts.node_id JOIN gateways g ON g.id=n.gateway_id
+               WHERE g.active=1 AND g.origin='REAL' AND g.sector_id IN ($marks)
+               AND ts.ingested_at>=DATE_SUB(UTC_TIMESTAMP(3),INTERVAL 65 SECOND)";
+        $params=array_values($u['sectors']);
+        if($initial) {
+            $rows=query("SELECT ts.id,ts.sequence,ts.ingested_at,n.public_id,ts.payload $base ORDER BY ts.id DESC LIMIT 240",$params)->fetchAll();
+            $rows=array_reverse($rows);
+        } else {
+            $params[]=(int)$after;
+            $rows=query("SELECT ts.id,ts.sequence,ts.ingested_at,n.public_id,ts.payload $base AND ts.id>? ORDER BY ts.id ASC LIMIT 300",$params)->fetchAll();
+        }
+        foreach($rows as $r) {
+            $p=json_decode($r['payload'],true);
+            if(!is_array($p)) continue;
+            $axes=is_array($p['accelerationG']??null)?$p['accelerationG']:null;
+            $items[]=[
+                'id'=>(string)$r['id'],
+                'nodeId'=>(string)$r['public_id'],
+                'sequence'=>(int)$r['sequence'],
+                'ingestedAt'=>str_replace(' ','T',$r['ingested_at']).'Z',
+                'valid'=>($p['valid']??false)===true,
+                'axes'=>$axes,
+                'change'=>is_numeric($p['changeG']??null)?(float)$p['changeG']:null,
+                'detectionState'=>$p['detectionState']??null,
+                'link'=>($p['link']??false)===true,
+                'sensorOK'=>($p['sensorOK']??false)===true,
+            ];
+        }
+        $lastId=$items?$items[count($items)-1]['id']:($initial?'0':$after);
+        reply(['items'=>$items,'initial'=>$initial,'nextCursor'=>$lastId,'windowMs'=>60000,'maxPoints'=>240]);
+    }
     if($path==='/api/v1/info' && $method==='GET') reply(['apiVersion'=>1,'receiverIntegrated'=>true,'firmwareVersion'=>'SismoAlert Integral V3','capabilities'=>['hardwareCommands'=>false,'windowMetrics'=>false,'legacyAdapter'=>false,'telemetryIngestion'=>true,'espNowV3'=>true],'limits'=>['eventPage'=>50,'batch'=>20,'bodyBytes'=>65536,'chartPoints'=>240],'sectors'=>$u['sectors']]);
     if($path==='/api/v1/users' && $method==='GET') {
         $rows=query('SELECT id,username,role,active FROM users ORDER BY id LIMIT 501')->fetchAll();

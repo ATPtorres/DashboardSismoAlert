@@ -11,6 +11,20 @@ function validateLocation(mixed $loc): void {
     textField($loc['source']??null);
     if(!is_bool($loc['physicalInstallationVerified']??null)) fail(400,'INVALID_LOCATION','Verificación de ubicación requerida.');
 }
+function recordCommEvent(array $gw,string $nodeId,int $sequence,string $type,string $message,?string $detail=null): void {
+    // Evento sintético de comunicación (receptor/emisor/sensor). Se guarda en el
+    // historial igual que los eventos del firmware y se publica por la API pública.
+    if(!preg_match('/^[A-Z_]{3,40}$/D',$type)) return;
+    $node=query('SELECT id FROM nodes WHERE gateway_id=? AND public_id=?',[$gw['id'],$nodeId])->fetch();
+    if(!$node) return;
+    $id='COMM:'.$type.':'.bin2hex(random_bytes(8));
+    $payload=['id'=>$id,'nodeId'=>$nodeId,'nodeBootId'=>'comm','sequence'=>max(0,$sequence),
+        'type'=>$type,'origin'=>$gw['origin'],'drill'=>false,'receivedAtGatewayUptimeMs'=>0,
+        'freshness'=>'CURRENT','locationSnapshot'=>null,'profileId'=>null,
+        'timeSource'=>'UNSYNCED','utc'=>null,'message'=>$message,'detail'=>$detail];
+    query('INSERT INTO events(gateway_id,node_id,node_boot_id,event_id,sequence,type,origin,drill,payload,content_hash) VALUES (?,?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE id=LAST_INSERT_ID(id)',
+        [$gw['id'],$node['id'],'comm',$id,max(0,$sequence),$type,$gw['origin'],0,json_encode($payload,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES),contentHash($payload)]);
+}
 function handleInternal(string $path,string $method): never {
     if($method!=='POST') fail(404,'NOT_FOUND','Ruta no disponible.');
     $headers=function_exists('getallheaders')?array_change_key_case(getallheaders()):[];
@@ -40,7 +54,19 @@ function handleInternal(string $path,string $method): never {
         if($port!==null&&(!is_string($port)||strlen($port)>40)) fail(400,'INVALID_PORT','Puerto serial inválido.');
         $detail=preg_replace('/[\x00-\x1f]+/',' ',(string)($b['detail']??''));
         $detail=substr($detail===null?'':$detail,0,255);
+        $previous=query('SELECT status FROM gateway_status WHERE gateway_id=?',[$gw['id']])->fetch();
         query('INSERT INTO gateway_status(gateway_id,status,port,source,detail,updated_at) VALUES (?,?,?,?,?,UTC_TIMESTAMP(3)) ON DUPLICATE KEY UPDATE status=VALUES(status),port=VALUES(port),source=VALUES(source),detail=VALUES(detail),updated_at=UTC_TIMESTAMP(3)',[$gw['id'],$status,$port,$source,$detail]);
+        // Transiciones del enlace con el receptor: se registran en el historial
+        // para que queden como evidencia aunque la pestaña estuviera cerrada.
+        if($previous && $previous['status']!==$status) {
+            $node=query('SELECT public_id FROM nodes WHERE gateway_id=? ORDER BY id LIMIT 1',[$gw['id']])->fetch();
+            if($node) {
+                $bad=['SIN DISPOSITIVO','SIN DATOS','ERROR DE COMUNICACIÓN'];
+                if($status==='ERROR DE COMUNICACIÓN') recordCommEvent($gw,$node['public_id'],0,'ERROR_COMUNICACION','Error de comunicación con el receptor.','El enlace serial reporta errores; requiere revisión.');
+                elseif(in_array($status,$bad,true)) recordCommEvent($gw,$node['public_id'],0,'RECEPTOR_DESCONECTADO','Receptor desconectado, requiere revisión.','Estado del enlace: '.$status.'.');
+                elseif(in_array($previous['status'],$bad,true)) recordCommEvent($gw,$node['public_id'],0,'RECEPTOR_RECONECTADO','Receptor reconectado.','La telemetría del receptor volvió a recibirse.');
+            }
+        }
         reply(['stored'=>true,'status'=>$status]);
     }
     if(!in_array($path,['/internal/v1/ingest/events','/internal/v1/ingest/summaries'],true)) fail(404,'NOT_FOUND','Ruta no disponible.');
@@ -49,6 +75,7 @@ function handleInternal(string $path,string $method): never {
     $isEvent=str_ends_with($path,'/events');
     $ack=transaction(function()use($b,$gw,$isEvent){
         $acks=[];
+        $summaryTransitionKey=null;
         foreach($b['items'] as $e) {
             if(!is_array($e)||array_is_list($e)) fail(400,'INVALID_ITEM','Registro inválido.');
             $node=identifier($e['nodeId']??null); $boot=identifier($e['nodeBootId']??null); $seq=integer($e['sequence']??null);
@@ -94,13 +121,31 @@ function handleInternal(string $path,string $method): never {
                 if($rssi!==null&&(!is_int($rssi)||$rssi < -127||$rssi>0)) fail(400,'INVALID_MEASUREMENT','RSSI inválido.');
                 validateLocation($e['locationSnapshot']??null);
                 $hash=contentHash($e);
+                $previousTelemetry=query('SELECT payload FROM telemetry_summaries WHERE node_id=? ORDER BY id DESC LIMIT 1',[$nodeRow['id']])->fetch();
                 query('INSERT INTO telemetry_summaries(node_id,node_boot_id,sequence,payload,content_hash) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE id=LAST_INSERT_ID(id)',[$nodeRow['id'],$boot,$seq,json_encode($e,JSON_THROW_ON_ERROR),$hash]);
                 $row=query('SELECT content_hash FROM telemetry_summaries WHERE node_id=? AND node_boot_id=? AND sequence=?',[$nodeRow['id'],$boot,$seq])->fetch();
                 if(!hash_equals($row['content_hash'],$hash)) fail(409,'IDENTITY_CONFLICT','Identidad repetida con contenido diferente.');
+                // Transiciones de enlace emisor/receptor y del sensor, persistidas en el historial.
+                $previousPayload=json_decode($previousTelemetry['payload']??'null',true);
+                if(is_array($previousPayload)) {
+                    $nowLink=$e['link']??null; $wasLink=$previousPayload['link']??null;
+                    if(is_bool($nowLink)&&is_bool($wasLink)&&$nowLink!==$wasLink) {
+                        if($nowLink) recordCommEvent($gw,$node,$seq,'EMISOR_RECONECTADO','Emisor reconectado.','El receptor vuelve a recibir telemetría del emisor.');
+                        else recordCommEvent($gw,$node,$seq,'EMISOR_DESCONECTADO','Emisor desconectado, requiere revisión.','El receptor no recibe datos del emisor.');
+                    }
+                    $nowSensor=$e['sensorOK']??null; $wasSensor=$previousPayload['sensorOK']??null;
+                    if(is_bool($nowSensor)&&is_bool($wasSensor)&&$nowSensor!==$wasSensor) {
+                        if($nowSensor) recordCommEvent($gw,$node,$seq,'SENSOR_RECUPERADO','Sensor recuperado.','El MPU6050 vuelve a reportar lecturas válidas.');
+                        else recordCommEvent($gw,$node,$seq,'SENSOR_CAIDO','Sensor con fallo, requiere revisión.','El MPU6050 reporta error de lectura.');
+                    }
+                }
                 $acks[]=['nodeId'=>$node,'nodeBootId'=>$boot,'sequence'=>$seq];
-                recordPublicStatusTransition('SUMMARY:'.$gw['id'].':'.$node.':'.$boot.':'.$seq,'SUMMARY');
+                $summaryTransitionKey='SUMMARY:'.$gw['id'].':'.$node.':'.$boot.':'.$seq;
             }
         }
+        // Una sola comprobación de transición por lote: llamarla por muestra
+        // multiplicaba por 20 el coste de publicStatus() sin aportar nada.
+        if($summaryTransitionKey!==null) recordPublicStatusTransition($summaryTransitionKey,'SUMMARY');
         if($isEvent) audit(null,$gw['sector_id'],'INGEST_EVENTS',$gw['id']);
         return $acks;
     });

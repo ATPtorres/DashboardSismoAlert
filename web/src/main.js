@@ -7,6 +7,8 @@ const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const text=(id,value)=>$(id).textContent=value;
 const api=new Api();
 let user=null,snapshot=null,receivedAt=0,receiver=false,demo=null,demoAllowed=false,paused=false,pauseAt=0,timeline=new Timeline(),events=new EventStore(),configVersion=0,historyCursor='0',nextCursor=null,auditCursor='0',lastError='',previousGateway=null;
+let telemetryCursor='',commState=null,anomalyShown=false,anomalyNormalTicks=0;
+const dialogQueue=[];let dialogCurrent=null,dialogCountdownTimer=null,dialogRestoreFocus=null;
 const map=new LocalMap($('#map'),$('#map-message'),$('#map-attribution'));map.load();
 function feedback(message,error=true){const box=$('#feedback');box.textContent=message;box.hidden=!message;box.classList.toggle('error',error);}
 // Puerta de autenticación: sin sesión válida el navegador solo ve el login.
@@ -21,7 +23,7 @@ function applyAuthGate(){
   return authed;
 }
 function empty(el,title,detail){const box=document.createElement('div');box.className='empty-events';const strong=document.createElement('strong');strong.textContent=title;box.append(strong,document.createTextNode(detail));el.replaceChildren(box);}
-function clearPrivate(){user=null;api.csrf=null;if(!demo){snapshot=null;receiver=false;timeline=new Timeline();events=new EventStore();renderEvents();}for(const id of ['#users-list','#history-results','#history-summary','#diagnostic-output','#audit-results','#published-notices'])$(id).replaceChildren();$('#config-form').reset();configVersion=0;updateAccount();}
+function clearPrivate(){user=null;api.csrf=null;telemetryCursor='';commState=null;anomalyShown=false;anomalyNormalTicks=0;if(!demo){snapshot=null;receiver=false;timeline=new Timeline();events=new EventStore();renderEvents();}for(const id of ['#users-list','#history-results','#history-summary','#diagnostic-output','#audit-results','#published-notices'])$(id).replaceChildren();$('#config-form').reset();configVersion=0;updateAccount();}
 async function request(path,options){try{return await api.request(path,options)}catch(e){if(e.status===401){clearPrivate();applyAuthGate();if(location.hash.slice(2)!=='cuenta')location.hash='/cuenta';}throw e;}}
 function updateAccount(){
   $$('[data-admin]').forEach(el=>el.hidden=user?.role!=='ADMINISTRADOR');
@@ -44,8 +46,15 @@ function serialInfo(){
   const s=snapshot?.serialConnection;
   if(!s?.status) return {status:'SIN DISPOSITIVO',detail:'Sin reporte del colector serial.',port:null,source:'SERIAL',tone:'neutral'};
   const stale=Number.isFinite(s.ageMs)&&s.ageMs>15000;
-  const status=stale?'SIN DATOS':s.status;
-  return {status,detail:stale?`Sin reporte del colector serial desde hace ${Math.round(s.ageMs/1000)} s.`:(s.detail||''),port:s.port,source:s.source||'SERIAL',tone:SERIAL_TONES[status]||'neutral'};
+  // El colector solo publica cuando cambia el estado del enlace. Un latido viejo no
+  // significa desconexión si la telemetría del nodo sigue llegando por ese enlace.
+  const rxAge=snapshot?.nodes?.[0]?.lastRxAgeMs;
+  const telemetryLive=Number.isFinite(rxAge)&&rxAge<3000;
+  const status=stale&&!telemetryLive?'SIN DATOS':s.status;
+  const detail=stale&&telemetryLive
+    ? `Telemetría activa; último reporte del colector hace ${Math.round(s.ageMs/1000)} s.`
+    : stale?`Sin reporte del colector serial desde hace ${Math.round(s.ageMs/1000)} s.`:(s.detail||'');
+  return {status,detail,port:s.port,source:s.source||'SERIAL',tone:SERIAL_TONES[status]||'neutral'};
 }
 const RECEPTOR_NOTES={
   NORMAL:'Sensor estable; sin vibración fuera del umbral configurado.',
@@ -79,10 +88,131 @@ function applySnapshot(data){
   const notices=(data.notices??[]).slice(0,20).map(n=>{const p=document.createElement('p');p.textContent=`${n.sectorId}: ${n.text}`;return p;});$('#published-notices').replaceChildren(...notices);
   renderEvents();render();
 }
-const poller=new Poller(async signal=>demo?demo.snapshot():request(user?'/api/v1/state':'/api/v1/public/state',{signal}),applySnapshot,e=>{receiver=false;lastError=e.name==='AbortError'?'Tiempo de respuesta agotado':e.message;timeline.gap(performance.now());render();});
+// --- Avisos emergentes -------------------------------------------------------
+function queueDialog(config){dialogQueue.push(config);pumpDialog();}
+function pumpDialog(){
+  if(dialogCurrent||!dialogQueue.length)return;
+  dialogCurrent=dialogQueue.shift();
+  const d=dialogCurrent;
+  $('#dialog-eyebrow').textContent=d.eyebrow||'AVISO';
+  $('#dialog-title').textContent=d.title||'';
+  $('#dialog-message').textContent=d.message||'';
+  const primary=$('#dialog-primary'),secondary=$('#dialog-secondary'),close=$('#dialog-close');
+  primary.hidden=!d.primaryLabel;secondary.hidden=!d.secondaryLabel;close.hidden=!d.closeLabel;
+  primary.textContent=d.primaryLabel||'';secondary.textContent=d.secondaryLabel||'';close.textContent=d.closeLabel||'Entendido';
+  const counted=Number.isFinite(d.seconds)&&d.seconds>0;
+  $('#dialog-countdown').hidden=!counted;
+  $('#dialog-countdown-value').textContent=counted?String(d.seconds):'';
+  dialogRestoreFocus=document.activeElement;
+  $('#dialog-backdrop').hidden=false;
+  (primary.hidden?secondary:primary).focus();
+  if(counted){
+    let remaining=d.seconds;
+    dialogCountdownTimer=setInterval(()=>{
+      remaining--;
+      $('#dialog-countdown-value').textContent=String(Math.max(0,remaining));
+      if(remaining<=0)finishDialog('timeout');
+    },1000);
+  }
+}
+function finishDialog(action){
+  if(!dialogCurrent)return;
+  const d=dialogCurrent;
+  clearInterval(dialogCountdownTimer);dialogCountdownTimer=null;dialogCurrent=null;
+  $('#dialog-backdrop').hidden=true;
+  dialogRestoreFocus?.focus?.();dialogRestoreFocus=null;
+  if(action==='primary')d.onPrimary?.();
+  else if(action==='secondary')d.onSecondary?.();
+  else if(action==='close')d.onClose?.();
+  else if(action==='timeout')d.onTimeout?.();
+  pumpDialog();
+}
+$('#dialog-primary').addEventListener('click',()=>finishDialog('primary'));
+$('#dialog-secondary').addEventListener('click',()=>finishDialog('secondary'));
+$('#dialog-close').addEventListener('click',()=>finishDialog('close'));
+async function activateGeneralAlert(auto=false){
+  try{
+    await setManualAlert('ACTIVAR');
+    if(auto)feedback('Vibración detectada: alerta general activada automáticamente tras 15 s sin respuesta.',false);
+  }catch(e){feedback('No se pudo activar la alerta general: '+e.message);}
+}
+function queueAnomalyDialog(nodeId){
+  queueDialog({eyebrow:'VIBRACIÓN DETECTADA',title:`Vibración detectada del Nodo ${nodeId}, ¿activar alarmas?`,
+    message:'Si no eliges una opción en 15 segundos, la alerta general se activará automáticamente.',
+    seconds:15,primaryLabel:'Activar alerta general',secondaryLabel:'Esperar',
+    onPrimary:()=>activateGeneralAlert(false),onTimeout:()=>activateGeneralAlert(true)});
+}
+function queueCommDialog(title,message){queueDialog({eyebrow:'ESTADO DE COMUNICACIÓN',title,message,closeLabel:'Entendido'});}
+function monitorAnomaly(state){
+  if(demo||!user)return;
+  const anomalous=state.detection==='ANOMALIA';
+  if(anomalous&&!anomalyShown){
+    anomalyShown=true;anomalyNormalTicks=0;
+    if(user.role==='ADMINISTRADOR')queueAnomalyDialog(state.node?.id??'1');
+  }else if(!anomalous){
+    anomalyNormalTicks++;
+    if(anomalyNormalTicks>=4){anomalyShown=false;anomalyNormalTicks=0;}
+  }else anomalyNormalTicks=0;
+}
+function monitorComms(state){
+  if(demo||!user)return;
+  const live=snapshot?.nodes?.length>0;
+  const serial=serialInfo().status,link=state.link,sensor=state.sensor;
+  if(commState===null){if(live)commState={serial,link,sensor};return;}
+  const bad=['SIN DISPOSITIVO','SIN DATOS','ERROR DE COMUNICACIÓN'];
+  if(serial!==commState.serial){
+    if(serial==='ERROR DE COMUNICACIÓN')queueCommDialog('Error de comunicación','El enlace serial con el receptor reporta errores. Revisa el cable USB y el puerto COM6.');
+    else if(bad.includes(serial))queueCommDialog('Receptor desconectado, requiere revisión',`El dashboard dejó de recibir el enlace serial (${serial}). Revisa la conexión USB del receptor.`);
+    else if(['RECIBIENDO TELEMETRÍA','CONECTADO'].includes(serial)&&bad.includes(commState.serial))queueCommDialog('Receptor reconectado','El enlace serial volvió a recibir telemetría.');
+  }
+  const receiving=['RECIBIENDO TELEMETRÍA','CONECTADO'].includes(serial);
+  if(link!==commState.link&&receiving){
+    if(link==='SIN_ENLACE')queueCommDialog('Emisor desconectado, requiere revisión','El receptor no recibe datos del emisor. Revisa la alimentación y el enlace ESP-NOW.');
+    else if(link==='VIGENTE'&&commState.link==='SIN_ENLACE')queueCommDialog('Emisor reconectado','El receptor vuelve a recibir telemetría del emisor.');
+  }
+  if(sensor!==commState.sensor){
+    if(sensor==='ERROR_SENSOR')queueCommDialog('Sensor con fallo, requiere revisión','El MPU6050 reporta error de lectura. La detección está suspendida.');
+    else if(sensor==='OK'&&commState.sensor==='ERROR_SENSOR')queueCommDialog('Sensor recuperado','El sensor vuelve a reportar lecturas válidas.');
+  }
+  commState={serial,link,sensor};
+}
+// --- Telemetría de alta frecuencia ------------------------------------------
+function applyTelemetry(batch,initial=false){
+  if(!batch?.items?.length||!snapshot?.nodes?.length)return;
+  const n=snapshot.nodes[0];
+  const key=`${snapshot.dataOrigin}/${snapshot.gateway?.bootId}/${n.id}/${n.bootId}`;
+  if(initial){timeline.points=[];timeline.sequence=null;timeline.key=key;}
+  const now=performance.now();
+  const times=batch.items.map(i=>Date.parse(i.ingestedAt)).filter(Number.isFinite);
+  const ref=times.length?Math.max(...times):Date.now();
+  for(const item of batch.items){
+    if(item.nodeId!==undefined&&String(item.nodeId)!==String(n.id))continue;
+    const t=Date.parse(item.ingestedAt);
+    if(!Number.isFinite(t))continue;
+    const at=now-Math.max(0,ref-t);
+    if(now-at>59000)continue;
+    const axes=item.valid&&item.axes?{x:item.axes.x,y:item.axes.y,z:item.axes.z}:null;
+    timeline.addSample(at,axes,item.change,item.sequence,key);
+  }
+}
+async function fetchLive(signal){
+  if(demo)return {state:demo.snapshot(),tele:null};
+  const stateRequest=request(user?'/api/v1/state':'/api/v1/public/state',{signal});
+  const teleRequest=user?request('/api/v1/telemetry?after='+encodeURIComponent(telemetryCursor),{signal})
+    .then(t=>{telemetryCursor=t.nextCursor||telemetryCursor;return t;})
+    .catch(e=>{if(e.status===401)throw e;return null;}):Promise.resolve(null);
+  const [state,tele]=await Promise.all([stateRequest,teleRequest]);
+  return {state,tele};
+}
+function applyLive({state,tele}){
+  if(tele?.initial){applySnapshot(state);applyTelemetry(tele,true);render();}
+  else {applyTelemetry(tele,false);applySnapshot(state);}
+}
+const poller=new Poller(fetchLive,applyLive,e=>{receiver=false;lastError=e.name==='AbortError'?'Tiempo de respuesta agotado':e.message;timeline.gap(performance.now());render();});
 function render(){
   const now=performance.now(),state=deriveState(snapshot,receivedAt,now,receiver),n=state.node;
   if(!state.axes&&!paused)timeline.gap(now);timeline.trim(paused?pauseAt:now);
+  monitorAnomaly(state);monitorComms(state);
   text('#receiver-label',demo?'Receptor simulado':n?(state.link==='SIN_ENLACE'?'Receptor sin enlace reciente':'Receptor ESP32 · telemetría recibida'):snapshot?.services?.database==='AVAILABLE'?'Esperando primera lectura del ESP32':'Servicio local no disponible');
   text('#last-update',snapshot?.nodes?.length?lastError||'Lectura real recibida · vigencia supervisada':lastError||'Esperando el primer paquete del ESP32');
   text('#origin-badge',demo?'SIMULACIÓN ACTIVA':n?'REAL':'REAL · SIN DATOS');$('#origin-badge').classList.toggle('simulated',!!demo);
@@ -169,7 +299,8 @@ async function switchDemo(on){
   if(on&&!demoAllowed)throw new Error('La simulación está desactivada en esta instalación.');
   poller.stop();
   if(on){const {Demo}=await import('./api/demo.js');demo=new Demo();}else demo=null;
-  snapshot=null;previousGateway=null;receiver=false;timeline=new Timeline();events=new EventStore();paused=false;
+  snapshot=null;previousGateway=null;receiver=false;timeline=new Timeline();events=new EventStore();paused=false;telemetryCursor='';commState=null;anomalyShown=false;anomalyNormalTicks=0;
+  dialogQueue.length=0;if(dialogCurrent){clearInterval(dialogCountdownTimer);dialogCountdownTimer=null;dialogCurrent=null;$('#dialog-backdrop').hidden=true;}
   $('#demo-banner').hidden=!on;$('#demo-scenario').value='normal';$('#simulation-scenario').value='normal';
   $('#simulation-state').textContent=on?'EN EJECUCIÓN':'DETENIDA';
   $('#simulation-state').classList.toggle('running',on);

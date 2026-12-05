@@ -16,6 +16,11 @@ function logLine(string $message): void {
     fflush(STDOUT);
 }
 
+// Tiempo monotónico en segundos: inmune a ajustes del reloj del sistema.
+function monoNow(): float {
+    return hrtime(true) / 1e9;
+}
+
 $cliOpts = getopt('', ['source:', 'port:', 'baud:']);
 $source = strtolower((string)($cliOpts['source'] ?? appSetting('COLLECTOR_SOURCE', 'serial')));
 if (!in_array($source, ['serial', 'http'], true)) $source = 'serial';
@@ -24,6 +29,14 @@ $serialPort = strtoupper((string)($cliOpts['port'] ?? appSetting('SERIAL_PORT', 
 $serialBaud = max(9600, min(921600, (int)($cliOpts['baud'] ?? appSetting('SERIAL_BAUD', 115200))));
 $stateUrl = (string)appSetting('ESP32_STATE_URL', 'http://192.168.4.1/api/estado');
 $ingestBase = rtrim((string)appSetting('COLLECTOR_INGEST_URL', 'http://localhost/DashboardSismoAlert/internal/v1'), '/');
+// Host público que espera el backend; solo se envía si la ingesta va por loopback.
+$ingestHost = null;
+$originHost = parse_url((string)appSetting('APP_ORIGIN', ''), PHP_URL_HOST);
+$ingestUrlHost = parse_url($ingestBase, PHP_URL_HOST);
+if (is_string($originHost) && $originHost !== '' && is_string($ingestUrlHost)
+    && in_array(strtolower($ingestUrlHost), ['localhost', '127.0.0.1', '::1'], true)) {
+    $ingestHost = $originHost;
+}
 $token = (string)appSetting('DEVICE_TOKEN', '');
 $gatewayId = (string)appSetting('DEVICE_GATEWAY_ID', 'esp32-receptor-v3');
 $nodeId = (string)appSetting('DEVICE_NODE_ID', '1');
@@ -44,7 +57,7 @@ if ($source === 'http' && !filter_var($stateUrl, FILTER_VALIDATE_URL)) {
     exit(2);
 }
 
-function httpJson(string $url, ?array $payload, string $token = '', float $timeout = 2.0): array {
+function httpJson(string $url, ?array $payload, string $token = '', float $timeout = 2.0, ?string $hostHeader = null): array {
     $headers = ['Accept: application/json'];
     $options = ['method' => $payload === null ? 'GET' : 'POST', 'timeout' => $timeout, 'ignore_errors' => true];
     if ($payload !== null) {
@@ -52,6 +65,9 @@ function httpJson(string $url, ?array $payload, string $token = '', float $timeo
         $options['content'] = json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
     }
     if ($token !== '') $headers[] = 'Authorization: Bearer '.$token;
+    // El backend exige el host público exacto. Cuando la ingesta va por localhost
+    // (mucho más rápida que ngrok) se conserva ese Host para pasar la validación.
+    if ($hostHeader !== null && $hostHeader !== '') $headers[] = 'Host: '.$hostHeader;
     $options['header'] = implode("\r\n", $headers);
     $context = stream_context_create(['http' => $options]);
     $raw = @file_get_contents($url, false, $context);
@@ -96,8 +112,9 @@ function eventType(string $state): ?string {
 }
 
 function postBatch(string $base, string $path, string $token, array $item, bool $conflictOk = false): void {
+    global $ingestHost;
     try {
-        $ack = httpJson($base.$path, ['schemaVersion'=>1, 'items'=>[$item]], $token, 2.0);
+        $ack = httpJson($base.$path, ['schemaVersion'=>1, 'items'=>[$item]], $token, 2.0, $ingestHost);
     } catch (RuntimeException $e) {
         // 409 IDENTITY_CONFLICT: el backend ya tiene ese evento/serie con la primera versión
         // escrita (el payload lleva receivedAtGatewayUptimeMs, que cambia en cada reinicio).
@@ -115,20 +132,60 @@ function postBatch(string $base, string $path, string $token, array $item, bool 
     }
 }
 
+// Cola de telemetría: agrupa varias muestras en un solo POST. El enlace por ngrok
+// tarda ~150-300 ms por solicitud; enviar una muestra por vez no alcanzaba los 4 Hz
+// del receptor y la cola crecía sin límite (gráfica y avisos con retraso).
+$pendingSummaries = [];
+$pendingSince = 0.0;
+const SUMMARY_BATCH_MAX = 20;
+const SUMMARY_FLUSH_SECONDS = 0.5;
+
+function queueSummary(array $summary): void {
+    global $pendingSummaries, $pendingSince;
+    if (!$pendingSummaries) $pendingSince = monoNow();
+    $pendingSummaries[] = $summary;
+}
+
+function flushSummaries(string $base, string $token, bool $force = false): void {
+    global $pendingSummaries, $pendingSince, $ingestHost;
+    if (!$pendingSummaries) return;
+    if (!$force && count($pendingSummaries) < SUMMARY_BATCH_MAX && (monoNow() - $pendingSince) < SUMMARY_FLUSH_SECONDS) return;
+    while ($pendingSummaries) {
+        $batch = array_splice($pendingSummaries, 0, SUMMARY_BATCH_MAX);
+        try {
+            $ack = httpJson($base.'/ingest/summaries', ['schemaVersion'=>1, 'items'=>$batch], $token, 4.0, $ingestHost);
+            if (($ack['committed'] ?? false) !== true || ($ack['ackType'] ?? '') !== 'MYSQL_COMMIT') {
+                throw new RuntimeException('El backend no confirmó COMMIT en MySQL.');
+            }
+        } catch (Throwable $e) {
+            // Se descarta el lote fallido para no bloquear la telemetría en vivo;
+            // las muestras siguientes siguen llegando.
+            $warn = error_get_last();
+            $extra = is_array($warn) && isset($warn['message']) ? ' | '.$warn['message'] : '';
+            fwrite(STDERR, '['.date('H:i:s').'] Lote de telemetría no confirmado ('.count($batch).' muestras): '.$e->getMessage().$extra."\n");
+            break;
+        }
+    }
+    $pendingSince = monoNow();
+}
+
 function reportSerialStatus(string $base, string $token, string $status, ?string $port, string $mode, string $detail = ''): void {
+    global $ingestHost;
     static $lastSent = '';
     static $lastAt = 0.0;
     static $lastFailAt = 0.0;
     $key = $status.'|'.($port ?? '').'|'.$mode;
-    $now = microtime(true);
-    if ($key === $lastSent && ($now - $lastAt) < 2.0) return;
+    // Reloj monotónico: un ajuste del reloj del sistema (NTP) no debe congelar
+    // los reportes de estado ni los reintentos.
+    $now = monoNow();
+    if ($key === $lastSent && ($now - $lastAt) < 5.0) return;
     try {
         httpJson($base.'/ingest/serial-status', [
             'status' => $status,
             'port' => $port,
             'source' => $mode,
             'detail' => $detail,
-        ], $token, 1.5);
+        ], $token, 1.5, $ingestHost);
         if ($lastSent === '') logLine('Reporte de conexión aceptado por el backend (MySQL).');
         $lastSent = $key;
         $lastAt = $now;
@@ -200,7 +257,7 @@ function processStatePayload(array $s, string $ingestBase, string $token, string
             'noAck'=>(($s['sinAck'] ?? false) === true),
             'locationSnapshot'=>$loc,
         ];
-        postBatch($ingestBase, '/ingest/summaries', $token, $summary);
+        queueSummary($summary);
         $lastSequenceKey = $sequenceKey;
     }
 
@@ -246,6 +303,7 @@ function httpCycle(): string {
         }
         if (($s['hayDatos'] ?? false) === true && $s['arranque'] > 0 && $s['secuencia'] > 0) {
             processStatePayload($s, $ingestBase, $token, $nodeId, $lastSequenceKey, $lastEventKey, $lastLinkState);
+            flushSummaries($ingestBase, $token, true);
             if ($lastError !== '') { logLine('Telemetría WiFi de respaldo activa.'); $lastError = ''; }
             return 'RECIBIENDO TELEMETRÍA';
         }
@@ -353,12 +411,12 @@ if ($source === 'serial') {
 
                         if (isset($decoded['estado'], $decoded['secuencia'])) {
                             processStatePayload($decoded, $ingestBase, $token, $nodeId, $lastSequenceKey, $lastEventKey, $lastLinkState);
-                            $lastTelemetryAt = microtime(true);
+                            $lastTelemetryAt = monoNow();
                             if ($lastError !== '') { logLine('Telemetría serial activa.'); $lastError = ''; }
                         }
                     } catch (Throwable $e) {
                         $message = $e->getMessage();
-                        $now = microtime(true);
+                        $now = monoNow();
                         if ($message !== $lastError || $now - $lastErrorAt > 10.0) {
                             fwrite(STDERR, '['.date('H:i:s').'] '.$message."\n");
                             $lastError = $message;
@@ -367,11 +425,12 @@ if ($source === 'serial') {
                     }
                 }
             }
+            flushSummaries($ingestBase, $token);
 
             $state = proc_get_status($proc);
             if (!$state['running'] && $chunk === '' && $buffer === '') break;
 
-            $now = microtime(true);
+            $now = monoNow();
             $serialFresh = $lastTelemetryAt > 0 && (($now - $lastTelemetryAt) * 1000) < $serialFallbackMs;
 
             // El respaldo WiFi cuesta hasta 1,5 s por intento cuando el SoftAP no está disponible.
@@ -380,7 +439,7 @@ if ($source === 'serial') {
             $httpRetryMs = ($lastHttpStatus === null || $lastHttpStatus === 'RECIBIENDO TELEMETRÍA') ? $periodMs : 2000;
             if (!$serialFresh && ($now - $lastHttpAt) * 1000 >= $httpRetryMs) {
                 $lastHttpStatus = httpCycle();
-                $lastHttpAt = microtime(true);
+                $lastHttpAt = monoNow();
             }
 
             // Fuente principal USB; respaldo WiFi automáticamente mientras no haya telemetría serial.

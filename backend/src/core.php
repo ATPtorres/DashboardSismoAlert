@@ -125,9 +125,14 @@ function serialConnection(): array {
 function publicStatus(): array {
     $estado='SIN_ENLACE';
     try {
+        // El índice (node_id, id) resuelve "última muestra por nodo" con una
+        // búsqueda; el ORDER BY global anterior ordenaba ~60k filas (0,2-0,3 s)
+        // en cada ingesta y bloqueaba la transición de estado.
         $r=query("SELECT ts.payload,GREATEST(0,TIMESTAMPDIFF(MICROSECOND,ts.ingested_at,UTC_TIMESTAMP(3))/1000) AS age_ms
                   FROM telemetry_summaries ts JOIN nodes n ON n.id=ts.node_id JOIN gateways g ON g.id=n.gateway_id
-                  WHERE g.active=1 AND g.origin='REAL' ORDER BY ts.id DESC LIMIT 1")->fetch();
+                  WHERE g.active=1 AND g.origin='REAL'
+                    AND ts.id=(SELECT MAX(t2.id) FROM telemetry_summaries t2 WHERE t2.node_id=n.id)
+                  ORDER BY ts.id DESC LIMIT 1")->fetch();
         if($r) {
             $p=json_decode($r['payload'],true)?:[];
             $link=((int)$r['age_ms'])<2500&&($p['link']??false)===true;

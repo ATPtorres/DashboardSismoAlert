@@ -85,3 +85,18 @@ body.unauthenticated #account-title{margin-bottom:6px}
 /* ===== Ubicación del nodo: siempre hay respuesta, nunca huecos ===== */
 .map-message.error{color:var(--red);border-color:#f0c7c7;background:#fdf3f3f2;font-weight:600}
 .map-caption .coordinates-error{color:var(--red);font-weight:600}
+
+/* ===== Avisos emergentes: vibracion y comunicacion =====
+   El aviso de vibracion muestra una cuenta regresiva de 15 s; si no se elige
+   una accion, se activa la alerta general automaticamente. */
+.dialog-backdrop{position:fixed;inset:0;z-index:40;background:rgba(15,23,42,.55);display:flex;align-items:center;justify-content:center;padding:20px}
+.dialog-card{width:min(480px,100%);background:#fff;border-radius:12px;border-top:5px solid var(--red);box-shadow:0 24px 70px rgba(15,23,42,.35);padding:26px 26px 22px;animation:dialog-in .18s ease-out}
+.dialog-eyebrow{font-size:9px;font-weight:750;letter-spacing:2px;color:var(--red);margin-bottom:9px}
+.dialog-card h2{font-size:19px;line-height:1.35;letter-spacing:-.3px;margin:0}
+.dialog-card p{font-size:12px;line-height:1.75;color:var(--muted);margin:12px 0 0}
+.dialog-countdown{margin-top:16px;background:#fff1ef;border:1px solid #f8c9c3;color:#9b2721;border-radius:7px;padding:11px 13px;font-size:12px}
+.dialog-countdown strong{font-size:16px}
+.dialog-actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:20px}
+.dialog-actions .button{flex:1;min-width:150px}
+@keyframes dialog-in{from{opacity:0;transform:translateY(10px) scale(.98)}to{opacity:1;transform:none}}
+@media(max-width:560px){.dialog-card{padding:20px 18px 18px}.dialog-card h2{font-size:17px}.dialog-actions{display:grid;grid-template-columns:1fr}.dialog-actions .button{width:100%}}
