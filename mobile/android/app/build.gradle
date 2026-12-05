@@ -40,6 +40,7 @@ android {
             // release sin keystore. Reemplazar por una clave propia para publicar.
             signingConfig = signingConfigs.debug
             minifyEnabled = false
+            shrinkResources = false
         }
     }
 }
