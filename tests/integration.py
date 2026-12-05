@@ -1,5 +1,5 @@
 """Real HTTPS/PHP/MySQL integration. ONLY the isolated sismoalert-test stack."""
-import concurrent.futures, copy, http.cookiejar, json, pathlib, secrets, ssl, subprocess, urllib.request, urllib.error, uuid
+import concurrent.futures, copy, http.cookiejar, json, pathlib, secrets, ssl, subprocess, time, urllib.request, urllib.error, uuid
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 DC=['docker','compose','-p','sismoalert-test','-f','compose.yaml','-f','deploy/test.yaml']
 BASE='https://localhost:9443'
@@ -34,12 +34,26 @@ def check(name,fn):
     global passed
     fn();passed+=1;print('PASS',name,flush=True)
 
+def wait_for_database(timeout=90):
+    deadline=time.monotonic()+timeout
+    last_error='database did not become ready'
+    while time.monotonic()<deadline:
+        result=subprocess.run(
+            DC+['exec','-T','db','sh','-c','MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot "$MYSQL_DATABASE" --batch --skip-column-names -e "SELECT 1"'],
+            cwd=ROOT,text=True,capture_output=True)
+        if result.returncode==0:return
+        last_error=(result.stderr or result.stdout).strip() or last_error
+        time.sleep(1)
+    raise RuntimeError(f'test database readiness timed out: {last_error}')
+
 def main():
     # Safe reruns reset only the disposable test database selected by the fixed compose project.
-    sql('SET FOREIGN_KEY_CHECKS=0;\n'+''.join('DROP TABLE IF EXISTS '+t+';\n' for t in ['push_deliveries','push_outbox','push_state','device_tokens','push_rate_limits','gateway_status','manual_alerts','schema_migrations','auth_lock','users','sectors','user_sector_access','sessions','login_attempts','gateways','nodes','events','telemetry_summaries','config_versions','audit_logs'])+'SET FOREIGN_KEY_CHECKS=1;')
+    wait_for_database()
+    sql('SET FOREIGN_KEY_CHECKS=0;\n'+''.join('DROP TABLE IF EXISTS '+t+';\n' for t in ['node_location_versions','push_deliveries','push_outbox','push_state','device_tokens','push_rate_limits','gateway_status','manual_alerts','schema_migrations','auth_lock','users','sectors','user_sector_access','sessions','login_attempts','gateways','nodes','events','telemetry_summaries','config_versions','audit_logs'])+'SET FOREIGN_KEY_CHECKS=1;')
     sql((ROOT/'backend/migrations/001.sql').read_text())
     sql((ROOT/'backend/migrations/003.sql').read_text())
     sql((ROOT/'backend/migrations/004.sql').read_text())
+    sql((ROOT/'backend/migrations/006.sql').read_text())
     sql("REVOKE ALL PRIVILEGES ON sismoalert.* FROM 'sismoapp'@'%'; GRANT SELECT,INSERT,UPDATE,DELETE ON sismoalert.* TO 'sismoapp'@'%';")
     adminpass=secrets.token_urlsafe(24);userpass=secrets.token_urlsafe(24);device=secrets.token_hex(32)
     cmd(['exec','-T','app','php','/app/backend/bin/admin.php','bootstrap','admin'],adminpass)
@@ -65,7 +79,7 @@ def main():
     check('secure HttpOnly SameSite session cookie',lambda:bool(passed_cookie))
     uid=admin.call('/api/v1/users','POST',{'username':"operator' OR 1=1 --",'password':userpass,'role':'USUARIO','sectors':['S01']},expected=201)['id']
     check('SQL-looking username treated as literal data',lambda:regular.login("operator' OR 1=1 --",userpass))
-    for path in ['/api/v1/info','/api/v1/users','/api/v1/events?sectorId=S01','/api/v1/config?sectorId=S01','/api/v1/audit?sectorId=S01','/api/v1/export/events.csv?sectorId=S01']:
+    for path in ['/api/v1/info','/api/v1/users','/api/v1/events?sectorId=S01','/api/v1/config?sectorId=S01','/api/v1/node-locations?sectorId=S01','/api/v1/audit?sectorId=S01','/api/v1/manual-alert','/api/v1/export/events.csv?sectorId=S01']:
         check('USUARIO denied '+path,lambda p=path:regular.call(p,expected=403))
     check('regular user can read authorized state',lambda:regular.call('/api/v1/state'))
     check('CSRF mutation rejected',lambda:admin.call('/api/v1/config','PATCH',{'sectorId':'S01','expectedVersion':0,'notice':'x'},expected=403,headers={'X-CSRF-Token':'wrong'}))
@@ -74,6 +88,21 @@ def main():
     check('cannot grant sectors outside own scope',lambda:admin.call('/api/v1/users/'+uid,'PATCH',{'sectors':['S02']},expected=403))
     check('configuration stored with version',lambda:admin.call('/api/v1/config','PATCH',{'sectorId':'S01','expectedVersion':0,'notice':'<script>alert(1)</script>'}))
     check('optimistic concurrency rejects stale version',lambda:admin.call('/api/v1/config','PATCH',{'sectorId':'S01','expectedVersion':0,'notice':'stale'},expected=409))
+    locations=admin.call('/api/v1/node-locations?sectorId=S01')['nodes'];assert len(locations)==1 and locations[0]['version']==0
+    location_body={'sectorId':'S01','gatewayId':'REAL-GW','nodeId':'1','expectedVersion':0,'latitude':-17.4,'longitude':-66.15,'radiusM':125.5,'physicalInstallationVerified':False}
+    location_result=admin.call('/api/v1/node-locations','PATCH',location_body);assert location_result=={'version':1,'appliedToHardware':False}
+    check('node location is versioned and explicitly not applied to hardware',lambda:bool(location_result))
+    changed_location=admin.call('/api/v1/node-locations?sectorId=S01')['nodes'][0]['location']
+    assert changed_location['latitude']==-17.4 and changed_location['radiusM']==125.5 and changed_location['appliedToHardware'] is False
+    check('authorized node-location read returns the saved version',lambda:bool(changed_location))
+    check('node-location optimistic concurrency rejects stale version',lambda:admin.call('/api/v1/node-locations','PATCH',location_body,expected=409))
+    invalid_location=dict(location_body,expectedVersion=1,latitude=91)
+    check('node-location validation rejects out-of-range coordinates',lambda:admin.call('/api/v1/node-locations','PATCH',invalid_location,expected=400))
+    check('node-location sector tampering rejected',lambda:admin.call('/api/v1/node-locations?sectorId=S02',expected=403))
+    wrong_gateway=dict(location_body,gatewayId='DEMO-GW',expectedVersion=1)
+    check('node-location gateway identity is checked for duplicate node IDs',lambda:admin.call('/api/v1/node-locations','PATCH',wrong_gateway,expected=404))
+    check('configured coordinates appear only in authenticated authorized state',lambda:assert_public(anonymous.call('/api/v1/public/state')))
+    check('node-location change is audited',lambda:assert_audit(admin.call('/api/v1/audit?sectorId=S01'), 'NODE_LOCATION_UPDATE'))
     state=regular.call('/api/v1/state');assert state['notices'][0]['text']=='<script>alert(1)</script>'
     check('unknown hardware controls rejected',lambda:admin.call('/api/v1/commands','POST',{},expected=501))
     e={'id':'evt-1','nodeId':'1','nodeBootId':'test-boot','sequence':1,'type':'ANOMALIA','origin':'SIMULATED','drill':False,'receivedAtGatewayUptimeMs':200,'freshness':'CURRENT','locationSnapshot':{'latitude':-17.39779,'longitude':-66.14954,'source':'CONFIGURED_DEMO_REFERENCE','physicalInstallationVerified':False},'profileId':None,'timeSource':'UNSYNCED','utc':None}
@@ -96,6 +125,12 @@ def main():
     check('REAL and SIMULATED histories isolated',lambda:bool(history))
     csv=admin.call('/api/v1/export/events.csv?sectorId=S01&origin=SIMULATED');assert 'SIMULATED' in csv and '-17.39779' in csv and "'-17.39779" not in csv and 'UNSYNCED' in csv
     check('CSV preserves units, origin, time quality and negative numeric coordinates',lambda:bool(csv))
+    future=copy.deepcopy(e);future.update({'id':'evt-future','sequence':2,'type':'FUTURO_ESTADO_V2'})
+    check('version 1 accepts bounded future event values',lambda:anonymous.call('/internal/v1/ingest/events','POST',{'schemaVersion':1,'items':[future]},headers=h))
+    invalid_future=copy.deepcopy(future);invalid_future.update({'id':'evt-untrusted','type':'<script>alert(1)</script>'})
+    check('event ingestion rejects arbitrary unknown type strings',lambda:anonymous.call('/internal/v1/ingest/events','POST',{'schemaVersion':1,'items':[invalid_future]},expected=400,headers=h))
+    future_history=admin.call('/api/v1/events?sectorId=S01&origin=SIMULATED&type=FUTURO_ESTADO_V2')
+    check('event history filters a bounded future type',lambda:assert_count(future_history,1))
     summary={'nodeId':'1','nodeBootId':'test-boot','sequence':10,'origin':'SIMULATED','drill':False,'receivedAtGatewayUptimeMs':300,'valid':True,'accelerationG':{'x':.1,'y':0,'z':1}}
     check('telemetry summaries committed',lambda:anonymous.call('/internal/v1/ingest/summaries','POST',{'schemaVersion':1,'items':[summary]},headers=h))
     check('summaries replay without duplication',lambda:anonymous.call('/internal/v1/ingest/summaries','POST',{'schemaVersion':1,'items':[summary]},headers=h));assert sql('SELECT COUNT(*) FROM telemetry_summaries').strip()=='1'
@@ -104,21 +139,65 @@ def main():
     assert sql("SELECT estado FROM push_state WHERE id=1").strip()=='ALERTA'
     assert sql("SELECT COUNT(*) FROM push_outbox WHERE estado='ALERTA'").strip()=='1'
     assert sql("SELECT COUNT(*) FROM push_deliveries").strip()=='1'
+    future_summary=copy.deepcopy(alert_summary);future_summary.update({'sequence':12,'detectionState':'FUTURO_ESTADO'})
+    anonymous.call('/internal/v1/ingest/summaries','POST',{'schemaVersion':1,'items':[future_summary]},headers=rh)
+    check('unknown future state remains unknown on the public projection',lambda:assert_public_status(anonymous.call('/api/public/status'),'DESCONOCIDO'))
+    state_with_location=regular.call('/api/v1/state')
+    assert state_with_location['nodes'][0]['configuredLocation']['latitude']==-17.4
+    check('authenticated authorized state includes configured node location',lambda:bool(state_with_location))
+    check('public state still excludes configured coordinates',lambda:assert_public(anonymous.call('/api/v1/public/state')))
     check('replayed alert summary does not duplicate push',lambda:anonymous.call('/internal/v1/ingest/summaries','POST',{'schemaVersion':1,'items':[alert_summary]},headers=rh));assert sql("SELECT COUNT(*) FROM push_outbox WHERE estado='ALERTA'").strip()=='1'
-    normal_summary=copy.deepcopy(alert_summary);normal_summary['sequence']=12;normal_summary['detectionState']='NORMAL'
+    normal_summary=copy.deepcopy(alert_summary);normal_summary['sequence']=13;normal_summary['detectionState']='NORMAL'
     check('authoritative normal transition emits one normal push',lambda:anonymous.call('/internal/v1/ingest/summaries','POST',{'schemaVersion':1,'items':[normal_summary]},headers=rh))
     assert sql("SELECT estado FROM push_state WHERE id=1").strip()=='NORMAL'
     assert sql("SELECT COUNT(*) FROM push_outbox WHERE estado='NORMAL' AND source='SUMMARY'").strip()=='1'
-    check('manual alert activation emits a manual transition',lambda:admin.call('/api/v1/manual-alert','POST',{'action':'ACTIVAR','sectorId':'S01'}))
+    check('manual alert activation requires fresh credentials',lambda:admin.call('/api/v1/manual-alert','POST',{'action':'ACTIVAR','sectorId':'S01'},expected=400))
+    check('manual alert rejects incorrect fresh credentials',lambda:admin.call('/api/v1/manual-alert','POST',{'action':'ACTIVAR','sectorId':'S01','currentPassword':'wrong-password'},expected=403))
+    manual_on={'action':'ACTIVAR','sectorId':'S01','mode':'MANUAL','currentPassword':adminpass}
+    check('manual alert activation emits a manual transition',lambda:admin.call('/api/v1/manual-alert','POST',manual_on))
+    check('repeated manual activation is idempotent',lambda:assert_unchanged(admin.call('/api/v1/manual-alert','POST',manual_on)))
     assert sql("SELECT estado FROM push_state WHERE id=1").strip()=='ALERTA'
-    assert sql("SELECT COUNT(*) FROM push_outbox WHERE estado='ALERTA' AND manual=1 AND source='MANUAL'").strip()=='1'
-    current=copy.deepcopy(normal_summary);current['sequence']=13
+    assert sql("SELECT COUNT(*) FROM push_outbox WHERE estado='ALERTA' AND `manual`=1 AND source='MANUAL'").strip()=='1'
+    current=copy.deepcopy(normal_summary);current['sequence']=14
     check('manual alert dominates fresh normal telemetry',lambda:anonymous.call('/internal/v1/ingest/summaries','POST',{'schemaVersion':1,'items':[current]},headers=rh));assert sql("SELECT COUNT(*) FROM push_outbox WHERE estado='ALERTA'").strip()=='2'
-    sql("UPDATE telemetry_summaries SET ingested_at=UTC_TIMESTAMP(3) WHERE node_boot_id='test-boot' AND sequence=13")
-    check('manual alert finalization emits one normal transition',lambda:admin.call('/api/v1/manual-alert','POST',{'action':'FINALIZAR','sectorId':'S01'}))
+    sql("UPDATE telemetry_summaries SET ingested_at=UTC_TIMESTAMP(3) WHERE node_boot_id='test-boot' AND sequence=14")
+    manual_off={'action':'FINALIZAR','sectorId':'S01','mode':'MANUAL','currentPassword':adminpass}
+    check('manual alert finalization emits one normal transition',lambda:admin.call('/api/v1/manual-alert','POST',manual_off))
     assert sql("SELECT estado FROM push_state WHERE id=1").strip()=='NORMAL'
     assert sql("SELECT COUNT(*) FROM push_outbox WHERE estado='NORMAL' AND source='MANUAL'").strip()=='1'
     assert sql("SELECT COUNT(*) FROM push_outbox WHERE estado='NORMAL'").strip()=='2'
+    historical={'id':'auto-historical','nodeId':'1','nodeBootId':'auto-boot','sequence':20,'type':'ANOMALIA','origin':'REAL','drill':False,'receivedAtGatewayUptimeMs':200,'freshness':'HISTORICAL','locationSnapshot':None,'profileId':None,'timeSource':'UNSYNCED','utc':None}
+    anonymous.call('/internal/v1/ingest/events','POST',{'schemaVersion':1,'items':[historical]},headers=rh)
+    auto_summary={'nodeId':'1','nodeBootId':'auto-boot','sequence':20,'origin':'REAL','drill':False,'receivedAtGatewayUptimeMs':300,'valid':True,'accelerationG':{'x':.1,'y':0,'z':1},'detectionState':'ALERTA','link':True,'sensorOK':True,'referenceReady':True}
+    anonymous.call('/internal/v1/ingest/summaries','POST',{'schemaVersion':1,'items':[auto_summary]},headers=rh)
+    historical_id=sql("SELECT id FROM events WHERE event_id='auto-historical'").strip()
+    historical_auto={'action':'ACTIVAR','sectorId':'S01','mode':'AUTOMATIC','nodeId':'1','eventStorageId':historical_id,'eventId':'auto-historical'}
+    check('automatic activation rejects a historical event',lambda:admin.call('/api/v1/manual-alert','POST',historical_auto,expected=409))
+    current_event=dict(historical,id='auto-current',sequence=21,freshness='CURRENT')
+    anonymous.call('/internal/v1/ingest/events','POST',{'schemaVersion':1,'items':[current_event]},headers=rh)
+    auto_summary['sequence']=21
+    anonymous.call('/internal/v1/ingest/summaries','POST',{'schemaVersion':1,'items':[auto_summary]},headers=rh)
+    current_id=sql("SELECT id FROM events WHERE event_id='auto-current'").strip()
+    stale_body={'action':'ACTIVAR','sectorId':'S01','mode':'AUTOMATIC','nodeId':'1','eventStorageId':current_id,'eventId':'auto-current'}
+    later_sensor_event=dict(historical,id='sensor-down',sequence=22,type='SENSOR_CAIDO',freshness='CURRENT')
+    anonymous.call('/internal/v1/ingest/events','POST',{'schemaVersion':1,'items':[later_sensor_event]},headers=rh)
+    check('automatic activation rejects a later sensor event even with a fresh anomaly summary',lambda:admin.call('/api/v1/manual-alert','POST',stale_body,expected=409))
+    current_event=dict(historical,id='auto-current-2',sequence=23,freshness='CURRENT')
+    anonymous.call('/internal/v1/ingest/events','POST',{'schemaVersion':1,'items':[current_event]},headers=rh)
+    auto_summary['sequence']=23
+    anonymous.call('/internal/v1/ingest/summaries','POST',{'schemaVersion':1,'items':[auto_summary]},headers=rh)
+    current_id=sql("SELECT id FROM events WHERE event_id='auto-current-2'").strip()
+    auto_body={'action':'ACTIVAR','sectorId':'S01','mode':'AUTOMATIC','nodeId':'1','eventStorageId':current_id,'eventId':'auto-current-2'}
+    disconnected=dict(auto_summary,sequence=24,link=False)
+    anonymous.call('/internal/v1/ingest/summaries','POST',{'schemaVersion':1,'items':[disconnected]},headers=rh)
+    check('automatic activation rejects a lost link',lambda:admin.call('/api/v1/manual-alert','POST',auto_body,expected=409))
+    auto_summary['sequence']=25
+    anonymous.call('/internal/v1/ingest/summaries','POST',{'schemaVersion':1,'items':[auto_summary]},headers=rh)
+    check('automatic activation requires no password but revalidates the live event',lambda:admin.call('/api/v1/manual-alert','POST',auto_body))
+    check('automatic activation duplicate is idempotent',lambda:assert_unchanged(admin.call('/api/v1/manual-alert','POST',auto_body)))
+    check('automatic transition is audited',lambda:assert_audit(admin.call('/api/v1/audit?sectorId=S01'),'AUTOMATIC_ALERT_CONFIRM'))
+    manual_off={'action':'FINALIZAR','sectorId':'S01','mode':'MANUAL','currentPassword':adminpass}
+    admin.call('/api/v1/manual-alert','POST',manual_off)
     check('permission change revokes existing sessions',lambda:admin.call('/api/v1/users/'+uid,'PATCH',{'active':False}))
     check('revoked session immediately rejected',lambda:regular.call('/api/v1/state',expected=401))
     # Isolated DB stop cannot affect the main development stack.
@@ -127,12 +206,12 @@ def main():
         check('MySQL outage fails closed for privileged routes',lambda:admin.call('/api/v1/users',expected=503))
         check('public contingency survives MySQL outage',lambda:assert_outage(anonymous.call('/api/v1/public/state')))
     finally:cmd(['up','-d','--wait','db'])
-    check('confirmed events survive restart',lambda:assert_count(admin.call('/api/v1/events?sectorId=S01&origin=SIMULATED'),1))
+    check('confirmed events survive restart',lambda:assert_count(admin.call('/api/v1/events?sectorId=S01&origin=SIMULATED'),2))
     # Backup and restore into a separate database; no restore into live data.
     dump=cmd(['exec','-T','db','sh','-c','MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqldump -uroot --single-transaction --no-tablespaces "$MYSQL_DATABASE"'])
     sql('CREATE DATABASE IF NOT EXISTS sismoalert_restore;')
     cmd(['exec','-T','db','sh','-c','MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot sismoalert_restore'],dump)
-    assert sql('SELECT COUNT(*) FROM sismoalert_restore.events;').strip()=='1'
+    assert sql('SELECT COUNT(*) FROM sismoalert_restore.events;').strip()==sql('SELECT COUNT(*) FROM events;').strip()
     assert sql('SELECT content_hash FROM events;')==sql('SELECT content_hash FROM sismoalert_restore.events;')
     check('backup restored to isolated schema with matching event hash',lambda:True)
     sql('DROP DATABASE sismoalert_restore;')
@@ -158,7 +237,16 @@ def main():
     print(f'{passed} integration checks passed. TLS verified using the local CA; MySQL 8.4.7.',flush=True)
 
 def assert_public(s):
-    assert s['nodes']==[] and s['gateway'] is None and 'users' not in s
+    assert s['nodes']==[] and s['gateway'] is None and 'users' not in s and 'latitude' not in json.dumps(s)
+
+def assert_public_status(s, expected):
+    assert s['estado']==expected
+
+def assert_audit(page, action):
+    assert any(item['action']==action for item in page['items'])
+
+def assert_unchanged(response):
+    assert response.get('unchanged') is True
 
 def assert_outage(s):assert s['services']['database']=='UNAVAILABLE' and s['nodes']==[]
 def assert_count(s,n):assert len(s['items'])==n

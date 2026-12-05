@@ -17,9 +17,14 @@ class LiveUpdate {
 
   static LiveUpdate? fromJson(Map<String, dynamic> json) {
     if (json['type'] != null && json['type'] != 'status') return null;
-    final raw = (json['estado'] ?? '').toString().trim().toUpperCase();
-    const allowed = {'NORMAL', 'ALERTA', 'REFERENCIA', 'ERROR_SENSOR', 'SIN_ENLACE'};
-    if (!allowed.contains(raw)) return null;
+    final raw = (json['estado'] ?? '').toString().trim();
+    if (raw.isEmpty ||
+        raw.length > 40 ||
+        !RegExp(
+          r'^(NORMAL|ALERTA|ALERTA_MANUAL|SIN_ENLACE|REFERENCIA|ERROR_SENSOR|DESCONOCIDO|FUTURO_[A-Z][A-Z0-9_]{0,31})$',
+        ).hasMatch(raw)) {
+      return null;
+    }
     final receivedRaw = json['receivedAt']?.toString();
     final sequenceRaw = json['sequence'];
     return LiveUpdate(

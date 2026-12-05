@@ -286,7 +286,7 @@ flutter build appbundle --release --dart-define=API_BASE_URL=https://...
   `transitionAt`; un push de una transición vieja no reactiva la alarma.
 - **Estados y colores**
   - `NORMAL` → verde `#22C55E` · "Todo opera con normalidad."
-  - `ALERTA` → rojo `#EF4444` · "Posible actividad sísmica detectada."
+  - `ALERTA` → rojo `#EF4444` · "Vibración sobre el criterio configurado; no es predicción sísmica ni aviso oficial."
   - `ALERTA_MANUAL` → naranja `#F97316` · "Alerta emitida por administración."
   - `SIN_ENLACE` → gris `#6B7280` · "Sin comunicación con el sistema."
   - Además se toleran `REFERENCIA` (calibrando) y `ERROR_SENSOR` (sensor no

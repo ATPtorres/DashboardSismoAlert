@@ -12,7 +12,7 @@ function history(array $u,string $path): never {
 
     $types=['ANOMALIA','NORMAL','ERROR_SENSOR','SIN_ENLACE','REINICIO','CALIBRANDO','PERFIL_NO_VALIDO','RECEPTOR_DESCONECTADO','RECEPTOR_RECONECTADO','EMISOR_DESCONECTADO','EMISOR_RECONECTADO','ERROR_COMUNICACION','SENSOR_CAIDO','SENSOR_RECUPERADO'];
     $type=$_GET['type']??'';
-    if($type!==''&&!in_array($type,$types,true)) fail(400,'INVALID_TYPE','Tipo de evento inválido.');
+    if($type!==''&&!in_array($type,[...$types,'DESCONOCIDO'],true)&&(!is_string($type)||preg_match('/^FUTURO_[A-Z][A-Z0-9_]{0,31}$/D',$type)!==1)) fail(400,'INVALID_TYPE','Tipo de evento inválido.');
     $from=$_GET['from']??'';
     $to=$_GET['to']??'';
     foreach(['from'=>$from,'to'=>$to] as $field=>$date) {

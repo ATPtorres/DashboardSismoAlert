@@ -1,16 +1,25 @@
 import {Api, Poller} from './api/client.js';
 import {validateSnapshot, deriveState, labels, Timeline, validLocation, locationRadius} from './domain/state.js';
-import {EventStore} from './domain/events.js';
+import {EventStore, eligibleAutoActivation} from './domain/events.js';
+import {startDeadlineCountdown} from './domain/countdown.js';
 import {drawChart, drawChangeChart} from './ui/chart.js';
 import {LocalMap} from './ui/map.js';
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const text=(id,value)=>$(id).textContent=value;
 const api=new Api();
-let user=null,snapshot=null,receivedAt=0,receiver=false,demo=null,demoAllowed=false,paused=false,pauseAt=0,timeline=new Timeline(),events=new EventStore(),configVersion=0,historyCursor='0',nextCursor=null,auditCursor='0',lastError='',previousGateway=null;
+let user=null,snapshot=null,receivedAt=0,receiver=false,demo=null,demoAllowed=false,paused=false,pauseAt=0,timeline=new Timeline(),events=new EventStore(),configVersion=0,historyCursor='0',nextCursor=null,auditCursor='0',lastError='',previousGateway=null,nodeLocations=new Map(),nodeLocationVersion=0;
 let telemetryCursor='',commState=null,anomalyShown=false,anomalyNormalTicks=0;
-const dialogQueue=[];let dialogCurrent=null,dialogCountdownTimer=null,dialogRestoreFocus=null;
+const dialogQueue=[];let dialogCurrent=null,dialogCountdown=null,dialogGeneration=0,dialogRestoreFocus=null,credentialRestoreFocus=null;
 const map=new LocalMap($('#map'),$('#map-message'),$('#map-attribution'));map.load();
 function feedback(message,error=true){const box=$('#feedback');box.textContent=message;box.hidden=!message;box.classList.toggle('error',error);}
+function cancelDialogs(){
+  dialogGeneration++;dialogCountdown?.cancel();dialogCountdown=null;dialogQueue.length=0;dialogCurrent=null;
+  $('#dialog-backdrop').hidden=true;dialogRestoreFocus=null;
+}
+function closeManualConfirmation(){
+  $('#credential-backdrop').hidden=true;$('#manual-confirm-form').reset();
+  credentialRestoreFocus?.focus?.();credentialRestoreFocus=null;
+}
 // Puerta de autenticación: sin sesión válida el navegador solo ve el login.
 // La clase 'unauthenticated' la aplica/retira el CSS de web/styles/app.css.
 function applyAuthGate(){
@@ -18,12 +27,13 @@ function applyAuthGate(){
   document.body.classList.toggle('unauthenticated',!authed);
   if(!authed){
     poller.stop();
+    cancelDialogs();closeManualConfirmation();
     if(!demo){snapshot=null;receiver=false;timeline=new Timeline();events=new EventStore();renderEvents();}
   }
   return authed;
 }
 function empty(el,title,detail){const box=document.createElement('div');box.className='empty-events';const strong=document.createElement('strong');strong.textContent=title;box.append(strong,document.createTextNode(detail));el.replaceChildren(box);}
-function clearPrivate(){user=null;api.csrf=null;telemetryCursor='';commState=null;anomalyShown=false;anomalyNormalTicks=0;if(!demo){snapshot=null;receiver=false;timeline=new Timeline();events=new EventStore();renderEvents();}for(const id of ['#users-list','#history-results','#history-summary','#diagnostic-output','#audit-results','#published-notices'])$(id).replaceChildren();$('#config-form').reset();configVersion=0;updateAccount();}
+function clearPrivate(){user=null;api.csrf=null;telemetryCursor='';commState=null;anomalyShown=false;anomalyNormalTicks=0;cancelDialogs();closeManualConfirmation();nodeLocations.clear();if(!demo){snapshot=null;receiver=false;timeline=new Timeline();events=new EventStore();renderEvents();}for(const id of ['#users-list','#history-results','#history-summary','#diagnostic-output','#audit-results','#published-notices'])$(id).replaceChildren();$('#config-form').reset();$('#node-location-form').reset();$('#node-location-node').replaceChildren();configVersion=0;nodeLocationVersion=0;updateAccount();}
 async function request(path,options){try{return await api.request(path,options)}catch(e){if(e.status===401){clearPrivate();applyAuthGate();if(location.hash.slice(2)!=='cuenta')location.hash='/cuenta';}throw e;}}
 function updateAccount(){
   $$('[data-admin]').forEach(el=>el.hidden=user?.role!=='ADMINISTRADOR');
@@ -35,7 +45,7 @@ function updateAccount(){
 }
 function eventRows(el,items){
   if(!items.length){empty(el,'Sin avisos registrados','Los eventos recibidos aparecerán aquí. La ausencia de avisos no acredita seguridad.');return;}
-  const rows=items.map(e=>{const row=document.createElement('div');row.className='event-row';const mark=document.createElement('span');mark.className='event-mark';mark.textContent=e.type==='ANOMALIA'?'!':'↻';mark.setAttribute('aria-hidden','true');const body=document.createElement('div'),title=document.createElement('strong'),detail=document.createElement('p'),time=document.createElement('small');title.textContent=labels[e.type]??e.type;detail.textContent=`Nodo ${e.nodeId} · ${e.origin==='SIMULATED'?'SIMULADO':'REAL'} · ${e.freshness==='CURRENT'?'vigencia al recibir':'histórico / vigencia desconocida'}`;time.textContent=`Observado hace ${Math.max(0,Math.floor((performance.now()-e.observedAt)/1000))} s`;body.append(title,detail);row.append(mark,body,time);return row;});el.replaceChildren(...rows);
+  const rows=items.map(e=>{const row=document.createElement('div');row.className='event-row';const mark=document.createElement('span');mark.className='event-mark';mark.textContent=e.type==='ANOMALIA'?'!':'↻';mark.setAttribute('aria-hidden','true');const body=document.createElement('div'),title=document.createElement('strong'),detail=document.createElement('p'),time=document.createElement('small');title.textContent=labels[e.type]??(e.type?.startsWith('FUTURO_')?'Tipo de evento futuro no reconocido':e.type);detail.textContent=`Nodo ${e.nodeId} · ${e.origin==='SIMULATED'?'SIMULADO':'REAL'} · ${e.drill?'SIMULACRO · ':''}${e.freshness==='CURRENT'?'vigencia al recibir':'histórico / vigencia desconocida'} · ${e.storageId?'Persistido en MySQL':'Aviso visual de esta sesión'}`;time.textContent=e.ingestedAt?`Recepción del servidor: ${formatDateTime(e.ingestedAt)}`:`Observado en esta sesión: ${formatDateTime(e.observedAtUtc)}`;body.append(title,detail);row.append(mark,body,time);return row;});el.replaceChildren(...rows);
 }
 function renderEvents(){eventRows($('#recent-events'),events.items.slice(0,3));eventRows($('#all-events'),events.items);text('#event-count',String(events.items.length));}
 const dateTimeFormat=new Intl.DateTimeFormat('es-BO',{dateStyle:'short',timeStyle:'medium',timeZone:'America/La_Paz'});
@@ -62,9 +72,11 @@ const RECEPTOR_NOTES={
   ALERTA:'Vibración por encima del umbral de entrada de 0,12 g.',
   ERROR_SENSOR:'Falla reportada por el MPU6050 del emisor.',
   SIN_ENLACE:'Sin datos vigentes del emisor o sin telemetría.',
+  DESCONOCIDO:'Estado del sistema no reconocido o no disponible.',
 };
 function receptorState(){
   const state=deriveState(snapshot,receivedAt,performance.now(),receiver);
+  if(state.detection==='DESCONOCIDO'||state.sensor==='DESCONOCIDO'||state.link==='DESCONOCIDO') return 'DESCONOCIDO';
   if(!state.node||state.link==='SIN_ENLACE') return 'SIN_ENLACE';
   if(state.sensor==='ERROR_SENSOR') return 'ERROR_SENSOR';
   if(['CALIBRANDO','PERFIL_NO_VALIDO'].includes(state.detection)) return 'REFERENCIA';
@@ -107,18 +119,15 @@ function pumpDialog(){
   $('#dialog-backdrop').hidden=false;
   (primary.hidden?secondary:primary).focus();
   if(counted){
-    let remaining=d.seconds;
-    dialogCountdownTimer=setInterval(()=>{
-      remaining--;
-      $('#dialog-countdown-value').textContent=String(Math.max(0,remaining));
-      if(remaining<=0)finishDialog('timeout');
-    },1000);
+    const generation=++dialogGeneration;
+    dialogCountdown=startDeadlineCountdown({seconds:d.seconds,onTick:remaining=>$('#dialog-countdown-value').textContent=String(remaining),
+      onExpire:()=>{if(dialogCurrent===d&&dialogGeneration===generation)finishDialog('timeout');}});
   }
 }
 function finishDialog(action){
   if(!dialogCurrent)return;
   const d=dialogCurrent;
-  clearInterval(dialogCountdownTimer);dialogCountdownTimer=null;dialogCurrent=null;
+  dialogCountdown?.cancel();dialogCountdown=null;dialogGeneration++;dialogCurrent=null;
   $('#dialog-backdrop').hidden=true;
   dialogRestoreFocus?.focus?.();dialogRestoreFocus=null;
   if(action==='primary')d.onPrimary?.();
@@ -130,25 +139,41 @@ function finishDialog(action){
 $('#dialog-primary').addEventListener('click',()=>finishDialog('primary'));
 $('#dialog-secondary').addEventListener('click',()=>finishDialog('secondary'));
 $('#dialog-close').addEventListener('click',()=>finishDialog('close'));
-async function activateGeneralAlert(auto=false){
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'){
+    if(!$('#credential-backdrop').hidden){closeManualConfirmation();return;}
+    if(dialogCurrent){finishDialog('close');return;}
+  }
+  if(e.key==='Tab'&&!$('#credential-backdrop').hidden){
+    const controls=$$('#manual-confirm-form input:not([disabled]),#manual-confirm-form button:not([disabled])');
+    const first=controls[0],last=controls.at(-1);
+    if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus();}
+    else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus();}
+  }
+});
+async function activateGeneralAlert(auto=false,event=null){
   try{
-    await setManualAlert('ACTIVAR');
-    if(auto)feedback('Vibración detectada: alerta general activada automáticamente tras 15 s sin respuesta.',false);
+    if(auto) await setManualAlert('ACTIVAR',{mode:'AUTOMATIC',event});
+    else openManualConfirmation('ACTIVAR');
+    if(auto)feedback('Anomalía REAL vigente: alerta general activada tras completar los 10 s sin respuesta.',false);
   }catch(e){feedback('No se pudo activar la alerta general: '+e.message);}
 }
-function queueAnomalyDialog(nodeId){
+function queueAnomalyDialog(nodeId,event){
   queueDialog({eyebrow:'VIBRACIÓN DETECTADA',title:`Vibración detectada del Nodo ${nodeId}, ¿activar alarmas?`,
-    message:'Si no eliges una opción en 15 segundos, la alerta general se activará automáticamente.',
-    seconds:15,primaryLabel:'Activar alerta general',secondaryLabel:'Esperar',
-    onPrimary:()=>activateGeneralAlert(false),onTimeout:()=>activateGeneralAlert(true)});
+    message:'Si no eliges una opción en 10 segundos, la alerta general se activará automáticamente si la anomalía REAL sigue vigente. La señalización autónoma del ESP32 no depende de este contador.',
+    seconds:10,primaryLabel:'Activar manualmente…',secondaryLabel:'Esperar',closeLabel:'Cancelar',anomalyEvent:event,
+    onPrimary:()=>activateGeneralAlert(false),onTimeout:()=>activateGeneralAlert(true,event)});
 }
 function queueCommDialog(title,message){queueDialog({eyebrow:'ESTADO DE COMUNICACIÓN',title,message,closeLabel:'Entendido'});}
 function monitorAnomaly(state){
-  if(demo||!user)return;
+  if(demo||!user||user.role!=='ADMINISTRADOR'||location.hash!=='#/panel')return;
   const anomalous=state.detection==='ANOMALIA';
-  if(anomalous&&!anomalyShown){
+  const event=events.active;
+  const eligible=eligibleAutoActivation(event,state,{receiverAvailable:receiver,role:user.role,isPanel:location.hash==='#/panel'});
+  if(!eligible&&dialogCurrent?.anomalyEvent)cancelDialogs();
+  if(eligible&&!anomalyShown){
     anomalyShown=true;anomalyNormalTicks=0;
-    if(user.role==='ADMINISTRADOR')queueAnomalyDialog(state.node?.id??'1');
+    queueAnomalyDialog(state.node?.id??event.nodeId,event);
   }else if(!anomalous){
     anomalyNormalTicks++;
     if(anomalyNormalTicks>=4){anomalyShown=false;anomalyNormalTicks=0;}
@@ -208,7 +233,7 @@ function applyLive({state,tele}){
   if(tele?.initial){applySnapshot(state);applyTelemetry(tele,true);render();}
   else {applyTelemetry(tele,false);applySnapshot(state);}
 }
-const poller=new Poller(fetchLive,applyLive,e=>{receiver=false;lastError=e.name==='AbortError'?'Tiempo de respuesta agotado':e.message;timeline.gap(performance.now());render();});
+const poller=new Poller(fetchLive,applyLive,e=>{receiver=false;lastError=e.name==='AbortError'?'Tiempo de respuesta agotado':e.message;if(dialogCurrent?.anomalyEvent||dialogQueue.some(d=>d.anomalyEvent)){cancelDialogs();events.clearActive();anomalyShown=false;anomalyNormalTicks=0;}timeline.gap(performance.now());render();});
 function render(){
   const now=performance.now(),state=deriveState(snapshot,receivedAt,now,receiver),n=state.node;
   if(!state.axes&&!paused)timeline.gap(now);timeline.trim(paused?pauseAt:now);
@@ -240,7 +265,7 @@ function render(){
   $('#manual-alert-bar').hidden=!showManual;
   if(showManual){
     $('#manual-alert-bar').classList.toggle('active',manualActive);
-    text('#manual-alert-state',manualActive?`Alerta general ACTIVA${snapshot.manualAlert.updatedAt?' · '+formatDateTime(snapshot.manualAlert.updatedAt):''}. Se registra como evento real en el historial.`:'Sin alerta manual activa. Se comporta igual que una alerta real.');
+    text('#manual-alert-state',manualActive?`Alerta general ACTIVA${snapshot.manualAlert.updatedAt?' · '+formatDateTime(snapshot.manualAlert.updatedAt):''}. Estado registrado en API e historial; no envía comandos al hardware.`:'Sin alerta manual activa. No controla la señalización física autónoma.');
     $('#manual-alert-on').disabled=manualActive;$('#manual-alert-off').disabled=!manualActive;
   }
   if(manualActive){
@@ -257,12 +282,12 @@ function render(){
   $('#change-empty').hidden=hasChange;
   text('#change-status',paused?'PAUSADA':hasChange?`60 s · ${timeline.points.filter(p=>Number.isFinite(p.change)).length} muestras · ${demo?'SIMULADO':'REAL'}`:'Sin muestras');
   drawChangeChart($('#chart-change'),timeline.points,paused?pauseAt:now);
-  const loc=n?.location,locOk=validLocation(loc),radius=locationRadius(loc);
+  const configuredLocation=n?.configuredLocation,loc=configuredLocation??n?.location,locOk=validLocation(loc),radius=locationRadius(loc);
   map.setLocation(loc);
   $('#coordinates').classList.toggle('coordinates-error',!locOk);
-  text('#location-name',locOk?(demo?'Nodo simulado 1':'Nodo 1 · posición publicada'):'Ubicación no válida');
+  text('#location-name',locOk?(demo?'Nodo simulado 1':configuredLocation?'Nodo '+n.id+' · configuración administrativa':'Nodo '+n.id+' · posición publicada'):'Ubicación no válida');
   text('#coordinates',locOk?`${loc.latitude.toFixed(5)}, ${loc.longitude.toFixed(5)}${radius?` · radio ${Math.round(radius)} m`:''}`:'Coordenadas ausentes o fuera de rango en la telemetría.');
-  text('#location-note',!locOk?'Sin coordenadas válidas: revisa la emisión del receptor (latitud / longitud).':`${state.link==='SIN_ENLACE'?'Última posición conocida. ':''}Radio de referencia ${radius?Math.round(radius)+' m':'no informado por el firmware'} · posición configurada, no GPS. ${loc?.physicalInstallationVerified?'Instalación reportada por el dispositivo.':'Instalación no verificada.'}`);
+  text('#location-note',!locOk?'Sin coordenadas válidas: revisa la emisión del receptor (latitud / longitud).':`${state.link==='SIN_ENLACE'?'Última posición conocida. ':''}Radio de referencia ${radius?Math.round(radius)+' m':'no informado'} · posición configurada, no GPS. ${configuredLocation?'Configuración administrativa v'+configuredLocation.version+'; no aplicada al hardware. ':''}${loc?.physicalInstallationVerified?'Instalación verificada según registro.':'Instalación no verificada.'}`);
   const showAlert=events.active||manualActive;
   $('#active-alert').hidden=!showAlert;
   if(manualActive){text('#alert-title','ALERTA GENERAL ACTIVA');text('#alert-detail','Activada por el administrador. Se registra en el historial y en la API pública de estado. Cerrar solo la oculta en esta pantalla.');}
@@ -273,10 +298,11 @@ async function route(){
   let page=location.hash.slice(2)||'panel';if(!titles[page])page='panel';
   // Sin sesión solo existe la pantalla de login: nunca se renderiza monitoreo.
   if(!user){page='cuenta';$$('[data-view]').forEach(el=>el.hidden=el.dataset.view!=='cuenta');text('#page-title','Iniciar sesión');return;}
+  if(page!=='panel'){cancelDialogs();closeManualConfirmation();}
   if(['diagnostico','historial','cuentas','configuracion','auditoria'].includes(page)&&user?.role!=='ADMINISTRADOR'){page='cuenta';feedback('Acceso de administrador requerido.');}
   if(page==='simulacion'&&!demoAllowed){page='panel';feedback('La simulación está desactivada en esta instalación.');location.hash='/panel';}
   $$('[data-view]').forEach(el=>el.hidden=el.dataset.view!==page);$$('[data-page]').forEach(el=>el.classList.toggle('active',el.dataset.page===page));text('#page-title',titles[page]);
-  try {if(page==='diagnostico'){const [info,live]=await Promise.all([request('/api/v1/info'),request('/api/v1/state')]);text('#diagnostic-output',JSON.stringify({api:info,gateway:live.gateway,nodes:live.nodes},null,2));}if(page==='cuentas')await loadUsers();if(page==='configuracion')await loadConfig();if(page==='historial')await loadHistory();if(page==='panel')render();}catch(e){feedback(e.message);}
+  try {if(page==='diagnostico'){const [info,live]=await Promise.all([request('/api/v1/info'),request('/api/v1/state')]);text('#diagnostic-output',JSON.stringify({api:info,gateway:live.gateway,nodes:live.nodes},null,2));}if(page==='cuentas')await loadUsers();if(page==='configuracion')await Promise.all([loadConfig(),loadNodeLocations()]);if(page==='historial')await loadHistory();if(page==='panel')render();}catch(e){feedback(e.message);}
 }
 function bind(id,event,handler){$(id).addEventListener(event,async e=>{try{await handler(e)}catch(error){feedback(error.message)}});}
 bind('#account-button','click',()=>location.hash='/cuenta');
@@ -284,15 +310,34 @@ bind('#login-form','submit',async e=>{e.preventDefault();const body=Object.fromE
 bind('#logout','click',async()=>{await request('/api/v1/session',{method:'DELETE'});clearPrivate();applyAuthGate();renderEvents();feedback('Sesión cerrada.',false);const before=location.hash;location.hash='/cuenta';if(before===location.hash)await route();});
 bind('#password-form','submit',async e=>{e.preventDefault();await request('/api/v1/me/password',{method:'POST',body:Object.fromEntries(new FormData(e.target))});e.target.reset();clearPrivate();feedback('Contraseña actualizada. Vuelva a iniciar sesión.',false);});
 bind('#dismiss-alert','click',()=>{events.dismiss();render();});
-async function setManualAlert(action){
-  const sectorId=user?.sectors?.[0];
-  if(!sectorId) throw new Error('La cuenta no tiene un sector autorizado.');
-  await request('/api/v1/manual-alert',{method:'POST',body:{action,sectorId}});
-  feedback(action==='ACTIVAR'?'Alerta general activada y registrada en el historial.':'Alerta general finalizada y registrada en el historial.',false);
+async function setManualAlert(action,{mode='MANUAL',currentPassword,event}={}){
+  const sectorId=mode==='AUTOMATIC'?event?.sectorId:user?.sectors?.[0];
+  if(!sectorId||!user?.sectors?.includes(sectorId)) throw new Error('La cuenta no tiene un sector autorizado para esta acción.');
+  const body={action,sectorId,mode};
+  if(mode==='AUTOMATIC')Object.assign(body,{nodeId:event.nodeId,eventStorageId:event.storageId,eventId:event.id});
+  else body.currentPassword=currentPassword;
+  await request('/api/v1/manual-alert',{method:'POST',body});
+  feedback(mode==='AUTOMATIC'?'Anomalía REAL vigente: alerta general activada automáticamente y registrada.':action==='ACTIVAR'?'Alerta general activada y registrada en el historial.':'Alerta general finalizada y registrada en el historial.',false);
   render();
 }
-bind('#manual-alert-on','click',()=>setManualAlert('ACTIVAR'));
-bind('#manual-alert-off','click',()=>setManualAlert('FINALIZAR'));
+function openManualConfirmation(action){
+  if(user?.role!=='ADMINISTRADOR')return;
+  const form=$('#manual-confirm-form');form.dataset.action=action;
+  text('#credential-title',action==='ACTIVAR'?'Confirmar activación manual':'Confirmar finalización manual');
+  text('#credential-description',`${action==='ACTIVAR'?'Activar':'Finalizar'} la alerta general es una acción voluntaria. Reingrese su contraseña actual para continuar.`);
+  credentialRestoreFocus=document.activeElement;$('#credential-backdrop').hidden=false;form.elements.currentPassword.focus();
+}
+bind('#manual-alert-on','click',()=>openManualConfirmation('ACTIVAR'));
+bind('#manual-alert-off','click',()=>openManualConfirmation('FINALIZAR'));
+bind('#credential-cancel','click',closeManualConfirmation);
+bind('#manual-confirm-form','submit',async e=>{
+  e.preventDefault();const form=e.currentTarget,button=form.querySelector('button[type="submit"]');
+  const action=form.dataset.action,password=form.elements.currentPassword.value;
+  if(!action)throw new Error('No hay una acción pendiente de confirmar.');
+  button.disabled=true;
+  try{await setManualAlert(action,{mode:'MANUAL',currentPassword:password});closeManualConfirmation();}
+  finally{form.elements.currentPassword.value='';button.disabled=false;}
+});
 bind('#pause-chart','click',()=>{paused=!paused;if(paused)pauseAt=performance.now();else timeline.gap(performance.now());text('#pause-chart',paused?'▶':'❚❚');$('#pause-chart').setAttribute('aria-label',paused?'Reanudar gráfica':'Pausar gráfica');render();});
 bind('#map-zoom-in','click',()=>map.zoomBy(1.5));bind('#map-zoom-out','click',()=>map.zoomBy(1/1.5));bind('#map-center','click',()=>map.center());
 async function switchDemo(on){
@@ -300,7 +345,7 @@ async function switchDemo(on){
   poller.stop();
   if(on){const {Demo}=await import('./api/demo.js');demo=new Demo();}else demo=null;
   snapshot=null;previousGateway=null;receiver=false;timeline=new Timeline();events=new EventStore();paused=false;telemetryCursor='';commState=null;anomalyShown=false;anomalyNormalTicks=0;
-  dialogQueue.length=0;if(dialogCurrent){clearInterval(dialogCountdownTimer);dialogCountdownTimer=null;dialogCurrent=null;$('#dialog-backdrop').hidden=true;}
+  cancelDialogs();closeManualConfirmation();
   $('#demo-banner').hidden=!on;$('#demo-scenario').value='normal';$('#simulation-scenario').value='normal';
   $('#simulation-state').textContent=on?'EN EJECUCIÓN':'DETENIDA';
   $('#simulation-state').classList.toggle('running',on);
@@ -344,6 +389,37 @@ async function loadUsers(){
 bind('#create-user','submit',async e=>{e.preventDefault();const form=new FormData(e.target);await request('/api/v1/users',{method:'POST',body:{username:form.get('username'),password:form.get('password'),role:form.get('role'),sectors:form.getAll('sectors')}});e.target.reset();await loadUsers();feedback('Cuenta creada.',false)});
 async function loadConfig(){const r=await request('/api/v1/config?'+new URLSearchParams({sectorId:$('#config-sector').value}));configVersion=r.version;$('#config-form textarea').value=r.desired.notice;text('#config-version',`Versión ${r.version} · no aplicada al hardware`);}
 bind('#config-sector','change',loadConfig);bind('#config-form','submit',async e=>{e.preventDefault();await request('/api/v1/config',{method:'PATCH',body:{sectorId:$('#config-sector').value,expectedVersion:configVersion,notice:e.target.elements.notice.value}});await loadConfig();feedback('Aviso publicado para las cuentas autorizadas del sector.',false)});
+function fillNodeLocation(){
+  const id=$('#node-location-node').value,entry=nodeLocations.get(id),form=$('#node-location-form');
+  nodeLocationVersion=entry?.version??0;text('#node-location-version',`Versión ${nodeLocationVersion} · no aplicada al hardware`);
+  form.elements.latitude.value=entry?.location?.latitude??'';
+  form.elements.longitude.value=entry?.location?.longitude??'';
+  form.elements.radiusM.value=entry?.location?.radiusM??'';
+  form.elements.physicalInstallationVerified.checked=entry?.location?.physicalInstallationVerified===true;
+}
+async function loadNodeLocations(){
+  const sectorId=$('#node-location-sector').value;
+  if(!sectorId){$('#node-location-node').replaceChildren();nodeLocations.clear();fillNodeLocation();return;}
+  const {nodes}=await request('/api/v1/node-locations?'+new URLSearchParams({sectorId}));
+  const select=$('#node-location-node'),previous=select.value;
+  nodeLocations=new Map(nodes.map(node=>[`${node.gatewayId}/${node.id}`,node]));
+  select.replaceChildren(...nodes.map(node=>{const option=document.createElement('option');option.value=`${node.gatewayId}/${node.id}`;option.textContent=`${node.gatewayId} · nodo ${node.id} · ${node.version?'ubicación v'+node.version:'sin ubicación administrativa'}`;return option}));
+  if(nodeLocations.has(previous))select.value=previous;
+  fillNodeLocation();
+  if(!nodes.length)text('#node-location-version','No hay nodos REAL aprovisionados en este sector.');
+}
+bind('#node-location-sector','change',loadNodeLocations);bind('#node-location-node','change',fillNodeLocation);
+bind('#node-location-form','submit',async e=>{
+  e.preventDefault();const form=e.target,entry=nodeLocations.get($('#node-location-node').value);
+  if(!entry)throw new Error('No hay un nodo REAL para configurar.');
+  const radius=form.elements.radiusM.value;
+  const result=await request('/api/v1/node-locations',{method:'PATCH',body:{
+    sectorId:$('#node-location-sector').value,gatewayId:entry.gatewayId,nodeId:entry.id,expectedVersion:nodeLocationVersion,
+    latitude:Number(form.elements.latitude.value),longitude:Number(form.elements.longitude.value),
+    radiusM:radius===''?null:Number(radius),physicalInstallationVerified:form.elements.physicalInstallationVerified.checked,
+  }});
+  await loadNodeLocations();feedback(`Ubicación guardada en versión ${result.version}; no aplicada al hardware.`,false);
+});
 let auditNext=null;
 async function loadAudit(){const r=await request('/api/v1/audit?'+new URLSearchParams({sectorId:$('#audit-sector').value,cursor:auditCursor}));auditNext=r.nextCursor;$('#audit-next').hidden=!auditNext;table($('#audit-results'),['ID','ACCIÓN','RECURSO','RESULTADO','FECHA UTC'],r.items.map(i=>[i.id,i.action,i.resource,i.outcome,i.created_at]));}
 bind('#audit-load','click',async()=>{auditCursor='0';await loadAudit()});bind('#audit-next','click',async()=>{auditCursor=auditNext;await loadAudit()});

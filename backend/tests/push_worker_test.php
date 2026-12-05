@@ -38,7 +38,7 @@ try {
         $tokenId = (int) db()->lastInsertId();
         $createdTokens[] = $tokenId;
         $key = hash('sha256', 'test-retry-'.bin2hex(random_bytes(8)));
-        query('INSERT INTO push_outbox(transition_key,estado,title,body,source,manual) VALUES (?,?,?,?,?,?)',
+        query('INSERT INTO push_outbox(transition_key,estado,title,body,source,`manual`) VALUES (?,?,?,?,?,?)',
             [$key, 'ALERTA', 'ALERTA SÍSMICA', 'Prueba de reintento.', 'TEST', 0]);
         $outboxId = (int) db()->lastInsertId();
         $createdOutboxes[] = $outboxId;
@@ -70,7 +70,7 @@ try {
         $tokenId = (int) db()->lastInsertId();
         $createdTokens[] = $tokenId;
         $key = hash('sha256', 'test-invalid-'.bin2hex(random_bytes(8)));
-        query('INSERT INTO push_outbox(transition_key,estado,title,body,source,manual) VALUES (?,?,?,?,?,?)',
+        query('INSERT INTO push_outbox(transition_key,estado,title,body,source,`manual`) VALUES (?,?,?,?,?,?)',
             [$key, 'NORMAL', 'SismoAlert · Estado normal', 'Prueba de token inválido.', 'TEST', 0]);
         $outboxId = (int) db()->lastInsertId();
         $createdOutboxes[] = $outboxId;
@@ -85,10 +85,10 @@ try {
 
     check('duplicate transition key is idempotent', function () use (&$createdOutboxes) {
         $key = hash('sha256', 'test-duplicate-'.bin2hex(random_bytes(8)));
-        query('INSERT INTO push_outbox(transition_key,estado,title,body,source,manual) VALUES (?,?,?,?,?,?)',
+        query('INSERT INTO push_outbox(transition_key,estado,title,body,source,`manual`) VALUES (?,?,?,?,?,?)',
             [$key, 'ALERTA', 'ALERTA SÍSMICA', 'Duplicado.', 'TEST', 0]);
         $createdOutboxes[] = (int) db()->lastInsertId();
-        $insert = query('INSERT IGNORE INTO push_outbox(transition_key,estado,title,body,source,manual) VALUES (?,?,?,?,?,?)',
+        $insert = query('INSERT IGNORE INTO push_outbox(transition_key,estado,title,body,source,`manual`) VALUES (?,?,?,?,?,?)',
             [$key, 'ALERTA', 'ALERTA SÍSMICA', 'Duplicado.', 'TEST', 0]);
         same(0, $insert->rowCount());
         same(1, (int) query('SELECT COUNT(*) FROM push_outbox WHERE transition_key=?', [$key])->fetchColumn());

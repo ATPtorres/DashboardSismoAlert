@@ -5,6 +5,8 @@ Este documento define el **contrato estable** de la comunicación principal entr
 
 > El panel local `http://192.168.4.1` y sus endpoints (`/api/estado`, `/api/qos`, `/api/historial`) **no se
 > modifican** y siguen siendo el mecanismo de respaldo si la PC o el Dashboard no están disponibles.
+> `GET /api/historial` es un anillo de 64 filas sin cursor de recuperación; las escrituras persistentes se
+> difieren hasta 30 s. No garantiza recuperar eventos perdidos durante una interrupción del colector.
 
 ## 1. Transporte
 

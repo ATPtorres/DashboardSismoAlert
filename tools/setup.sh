@@ -17,7 +17,8 @@ if ! grep -q '^PUSH_TOKEN_KEY=' .local/runtime.env; then
   printf 'PUSH_TOKEN_KEY=%s\n' "$(python3 -c 'import secrets;print(secrets.token_hex(32))')" >> .local/runtime.env
 fi
 if [ ! -f .local/tls/ca.crt ]; then
-  openssl req -x509 -newkey rsa:3072 -nodes -sha256 -days 365 -keyout .local/tls/ca.key -out .local/tls/ca.crt -subj '/CN=SismoAlert Development CA' 2>/dev/null
+  openssl req -x509 -newkey rsa:3072 -nodes -sha256 -days 365 -keyout .local/tls/ca.key -out .local/tls/ca.crt -subj '/CN=SismoAlert Development CA' \
+    -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' 2>/dev/null
 fi
 if [ ! -f .local/tls/server.crt ] \
   || ! openssl x509 -in .local/tls/server.crt -noout -ext subjectAltName | grep -q 'DNS:app' \
@@ -49,6 +50,10 @@ fi
 # 005: índice (node_id, id) para la última telemetría por nodo.
 if ! docker compose exec -T -u root db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -N -uroot "$MYSQL_DATABASE" -e "SELECT version FROM schema_migrations WHERE version=5"' | grep -q '^5$'; then
   docker compose exec -T -u root db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot "$MYSQL_DATABASE"' < backend/migrations/005.sql
+fi
+# 006: versioned administrative locations for provisioned nodes.
+if ! docker compose exec -T -u root db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -N -uroot "$MYSQL_DATABASE" -e "SELECT version FROM schema_migrations WHERE version=6"' | grep -q '^6$'; then
+  docker compose exec -T -u root db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot "$MYSQL_DATABASE"' < backend/migrations/006.sql
 fi
 # The runtime account has DML only; migrations use the distinct local root operator.
 docker compose exec -T -u root db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot' <<'SQL'

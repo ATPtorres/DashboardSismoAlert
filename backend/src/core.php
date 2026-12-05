@@ -137,7 +137,10 @@ function publicStatus(): array {
             $p=json_decode($r['payload'],true)?:[];
             $link=((int)$r['age_ms'])<2500&&($p['link']??false)===true;
             $raw=(string)($p['detectionState']??'');
-            $estado=!$link?'SIN_ENLACE':match($raw){'NORMAL'=>'NORMAL','ALERTA'=>'ALERTA','REFERENCIA'=>'REFERENCIA','ERROR_SENSOR'=>'ERROR_SENSOR',default=>'SIN_ENLACE'};
+            $estado=!$link?'SIN_ENLACE':match($raw){
+                'NORMAL'=>'NORMAL','ALERTA'=>'ALERTA','REFERENCIA'=>'REFERENCIA','ERROR_SENSOR'=>'ERROR_SENSOR',
+                'SIN_ENLACE'=>'SIN_ENLACE','DESCONOCIDO'=>'DESCONOCIDO',default=>'DESCONOCIDO'
+            };
         }
     } catch(Throwable) {}
     if(manualAlertState(null)['active']) $estado='ALERTA';
@@ -148,10 +151,14 @@ function publicState(?array $authorizedSectors=null): array {
     $nodes=[]; $events=[]; $gateway=null;
     if($available && is_array($authorizedSectors) && count($authorizedSectors)>0) {
         $marks=implode(',',array_fill(0,count($authorizedSectors),'?'));
-        $sql="SELECT n.public_id,g.id AS gateway_id,ts.node_boot_id,ts.sequence,ts.payload,ts.ingested_at,
-              GREATEST(0,TIMESTAMPDIFF(MICROSECOND,ts.ingested_at,UTC_TIMESTAMP(3))/1000) AS age_ms
+        $sql="SELECT n.public_id,g.id AS gateway_id,g.sector_id,ts.node_boot_id,ts.sequence,ts.payload,ts.ingested_at,
+              GREATEST(0,TIMESTAMPDIFF(MICROSECOND,ts.ingested_at,UTC_TIMESTAMP(3))/1000) AS age_ms,
+              lv.version AS location_version,lv.latitude AS configured_latitude,lv.longitude AS configured_longitude,
+              lv.radius_m AS configured_radius_m,lv.physical_installation_verified AS configured_installation_verified
               FROM nodes n JOIN gateways g ON g.id=n.gateway_id
               JOIN telemetry_summaries ts ON ts.id=(SELECT t2.id FROM telemetry_summaries t2 WHERE t2.node_id=n.id ORDER BY t2.id DESC LIMIT 1)
+              LEFT JOIN node_location_versions lv ON lv.node_id=n.id
+                AND lv.version=(SELECT MAX(lv2.version) FROM node_location_versions lv2 WHERE lv2.node_id=n.id)
               WHERE g.active=1 AND g.origin='REAL' AND g.sector_id IN ($marks)
               ORDER BY ts.id DESC LIMIT 20";
         foreach(query($sql,array_values($authorizedSectors))->fetchAll() as $r) {
@@ -166,7 +173,8 @@ function publicState(?array $authorizedSectors=null): array {
             $location=$p['locationSnapshot']??null;
             $axes=($p['valid']??false)===true && $link ? ($p['accelerationG']??null) : null;
             $nodes[]=[
-                'id'=>(string)$r['public_id'],'bootId'=>(string)$r['node_boot_id'],'sequence'=>(int)$r['sequence'],
+                'id'=>(string)$r['public_id'],'gatewayId'=>(string)$r['gateway_id'],'sectorId'=>(string)$r['sector_id'],
+                'bootId'=>(string)$r['node_boot_id'],'sequence'=>(int)$r['sequence'],
                 'lastRxAgeMs'=>$age,'staleAfterMs'=>2500,'linkState'=>$link?'VIGENTE':'SIN_ENLACE',
                 'receivedAtUtc'=>str_replace(' ','T',$r['ingested_at']).'Z',
                 'sensorState'=>$sensorOk?'OK':($raw==='ERROR_SENSOR'?'ERROR_SENSOR':'DESCONOCIDO'),
@@ -175,14 +183,30 @@ function publicState(?array $authorizedSectors=null): array {
                     'gyroscopeDps'=>$p['gyroscopeDps']??null,'changeG'=>$p['changeG']??null,'rssiDbm'=>$p['rssiDbm']??null],
                 'calibration'=>['status'=>($p['referenceReady']??false)?'PROVISIONAL_REFERENCE':'PENDING','profileId'=>null],
                 'location'=>is_array($location)?$location:null,'drill'=>(bool)($p['drill']??false),
+                'configuredLocation'=>$r['location_version']===null?null:[
+                    'version'=>(int)$r['location_version'],'latitude'=>(float)$r['configured_latitude'],
+                    'longitude'=>(float)$r['configured_longitude'],
+                    'radiusM'=>$r['configured_radius_m']===null?null:(float)$r['configured_radius_m'],
+                    'source'=>'ADMIN_CONFIG','physicalInstallationVerified'=>(bool)$r['configured_installation_verified'],
+                    'appliedToHardware'=>false
+                ],
                 'diagnostics'=>['eventNumber'=>$p['eventNumber']??0,'confirmedEventNumber'=>$p['confirmedEventNumber']??0,'noAck'=>$p['noAck']??false],
             ];
             if($gateway===null) $gateway=['id'=>(string)$r['gateway_id'],'bootId'=>(string)$r['gateway_id']];
         }
-        $eventRows=query("SELECT e.payload FROM events e JOIN gateways g ON g.id=e.gateway_id
+        $eventRows=query("SELECT e.id,e.gateway_id,g.sector_id,e.payload,e.ingested_at FROM events e JOIN gateways g ON g.id=e.gateway_id
             WHERE g.active=1 AND g.origin='REAL' AND g.sector_id IN ($marks)
             ORDER BY e.id DESC LIMIT 100",array_values($authorizedSectors))->fetchAll();
-        foreach($eventRows as $row) { $event=json_decode($row['payload'],true); if(is_array($event)) $events[]=$event; }
+        foreach($eventRows as $row) {
+            $event=json_decode($row['payload'],true);
+            if(is_array($event)) {
+                $event['storageId']=(string)$row['id'];
+                $event['gatewayId']=(string)$row['gateway_id'];
+                $event['sectorId']=(string)$row['sector_id'];
+                $event['ingestedAt']=str_replace(' ','T',$row['ingested_at']).'Z';
+                $events[]=$event;
+            }
+        }
     }
     $manual=manualAlertState($authorizedSectors);
     if($authorizedSectors===null) $manual['sectorId']=null;

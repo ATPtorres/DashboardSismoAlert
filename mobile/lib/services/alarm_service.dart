@@ -57,7 +57,7 @@ class AlarmService implements AlarmRunner {
   }
 
   String _title(SystemState state) =>
-      state == SystemState.manualAlert ? 'ALERTA MANUAL' : 'ALERTA SÍSMICA';
+      state == SystemState.manualAlert ? 'ALERTA MANUAL' : 'VIBRACIÓN ANÓMALA';
 
   Future<void> _safe(Future<void> Function() action) async {
     try {

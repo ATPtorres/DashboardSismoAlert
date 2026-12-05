@@ -4,6 +4,38 @@ require __DIR__.'/../src/core.php';
 require __DIR__.'/../src/push.php';
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
+function requireCurrentAnomaly(string $sectorId,string $nodeId,string $eventStorageId,string $eventId): void {
+    if(!preg_match('/^\d{1,20}$/D',$eventStorageId)) fail(400,'INVALID_TRIGGER','Identidad del evento inválida.');
+    $eventRow=query("SELECT e.id,e.node_id,e.node_boot_id,e.payload
+        FROM events e JOIN gateways g ON g.id=e.gateway_id JOIN nodes n ON n.id=e.node_id
+        WHERE e.id=? AND e.event_id=? AND n.public_id=? AND g.sector_id=? AND g.active=1
+          AND g.origin='REAL' AND e.origin='REAL' AND e.drill=0 AND e.type='ANOMALIA' LIMIT 1 FOR UPDATE",
+        [$eventStorageId,$eventId,$nodeId,$sectorId])->fetch();
+    if(!$eventRow) fail(409,'ANOMALY_NOT_CURRENT','El evento ya no está disponible para activación automática.');
+    $event=json_decode($eventRow['payload'],true);
+    if(!is_array($event)||($event['freshness']??null)!=='CURRENT') fail(409,'ANOMALY_NOT_CURRENT','El evento no tiene vigencia actual.');
+    $latestEvent=query("SELECT id FROM events WHERE node_id=? AND origin='REAL' AND drill=0
+        AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(payload,'$.syntheticCommunication')),'false')<>'true'
+        ORDER BY id DESC LIMIT 1 FOR UPDATE",[$eventRow['node_id']])->fetch();
+    if(!$latestEvent||(string)$latestEvent['id']!==(string)$eventRow['id']) fail(409,'ANOMALY_NOT_CURRENT','Existe un evento de detección más reciente.');
+    $latestCommunication=query("SELECT type FROM events WHERE node_id=? AND origin='REAL' AND drill=0
+        AND JSON_UNQUOTE(JSON_EXTRACT(payload,'$.syntheticCommunication'))='true'
+        AND type IN ('RECEPTOR_DESCONECTADO','RECEPTOR_RECONECTADO','EMISOR_DESCONECTADO','EMISOR_RECONECTADO',
+            'ERROR_COMUNICACION','SENSOR_CAIDO','SENSOR_RECUPERADO')
+        ORDER BY id DESC LIMIT 1 FOR UPDATE",[$eventRow['node_id']])->fetch();
+    if($latestCommunication&&in_array($latestCommunication['type'],['RECEPTOR_DESCONECTADO','EMISOR_DESCONECTADO','ERROR_COMUNICACION','SENSOR_CAIDO'],true)) {
+        fail(409,'ANOMALY_NOT_CURRENT','El último estado de comunicación o sensor no permite activar.');
+    }
+    $summary=query("SELECT ts.node_boot_id,ts.payload,
+        GREATEST(0,TIMESTAMPDIFF(MICROSECOND,ts.ingested_at,UTC_TIMESTAMP(3))/1000) AS age_ms
+        FROM telemetry_summaries ts WHERE ts.node_id=? ORDER BY ts.id DESC LIMIT 1 FOR UPDATE",[$eventRow['node_id']])->fetch();
+    $data=is_array($summary)?json_decode($summary['payload'],true):null;
+    if(!is_array($data)||(string)$summary['node_boot_id']!==(string)$eventRow['node_boot_id']
+        ||(int)$summary['age_ms']>=2500||($data['detectionState']??null)!=='ALERTA'
+        ||($data['link']??null)!==true||($data['sensorOK']??null)!==true) {
+        fail(409,'ANOMALY_NOT_CURRENT','La anomalía ya no está vigente o el enlace/sensor no está disponible.');
+    }
+}
 try {
     $path=isset($_SERVER['PATH_INFO']) && (str_starts_with($_SERVER['PATH_INFO'],'/api/') || str_starts_with($_SERVER['PATH_INFO'],'/internal/')) ? $_SERVER['PATH_INFO'] : parse_url($_SERVER['REQUEST_URI'],PHP_URL_PATH);
     $method=$_SERVER['REQUEST_METHOD'];
@@ -47,7 +79,7 @@ try {
         cookie($token,time()+28800); reply(['csrfToken'=>csrfToken($token),'user'=>['id'=>(string)$u['id'],'username'=>$u['username'],'role'=>$u['role'],'sectors'=>scopes((string)$u['id'])]]);
     }
     if($internal) { require __DIR__.'/../src/ingest.php'; handleInternal($path,$method); }
-    $admin=in_array($path,['/api/v1/info','/api/v1/events','/api/v1/config','/api/v1/users','/api/v1/audit','/api/v1/manual-alert'],true)||str_starts_with($path,'/api/v1/users/')||str_starts_with($path,'/api/v1/export/')||str_starts_with($path,'/api/v1/commands');
+    $admin=in_array($path,['/api/v1/info','/api/v1/events','/api/v1/config','/api/v1/node-locations','/api/v1/users','/api/v1/audit','/api/v1/manual-alert'],true)||str_starts_with($path,'/api/v1/users/')||str_starts_with($path,'/api/v1/export/')||str_starts_with($path,'/api/v1/commands');
     $u=sessionUser($admin,$mutation);
     if($path==='/api/v1/me' && $method==='GET') reply(['user'=>$u,'csrfToken'=>csrfToken(sessionToken())]);
     if($path==='/api/v1/session' && $method==='DELETE') {
@@ -173,33 +205,99 @@ try {
     }
     if(($path==='/api/v1/events'||str_starts_with($path,'/api/v1/export/')) && $method==='GET') { require __DIR__.'/../src/history.php'; history($u,$path); }
     if($path==='/api/v1/manual-alert' && $method==='POST') {
-        $b=body(); noExtra($b,['action','sectorId']);
+        $b=body(); noExtra($b,['action','sectorId','mode','currentPassword','nodeId','eventStorageId','eventId']);
         $action=$b['action']??null;
         if(!in_array($action,['ACTIVAR','FINALIZAR'],true)) fail(400,'INVALID_ACTION','Acción inválida: use ACTIVAR o FINALIZAR.');
         $s=sector($u,$b['sectorId']??'');
         $on=$action==='ACTIVAR';
-        $current=manualAlertFor($s);
-        if($current!==null&&$current['active']===$on) reply(['ok'=>true,'active'=>$on,'eventId'=>null,'unchanged'=>true]);
-        $eventId=transaction(function()use($u,$s,$action,$on){
+        $mode=$b['mode']??'MANUAL';
+        if(!in_array($mode,['MANUAL','AUTOMATIC'],true)||($mode==='AUTOMATIC'&&!$on)) fail(400,'INVALID_MODE','Modo de activación inválido.');
+        $currentPassword=$b['currentPassword']??null;
+        if($mode==='MANUAL'&&(!is_string($currentPassword)||$currentPassword===''||strlen($currentPassword)>128)) fail(400,'REAUTH_REQUIRED','Reingrese su contraseña para confirmar la acción.');
+        if($mode==='AUTOMATIC'&&array_key_exists('currentPassword',$b)) fail(400,'INVALID_MODE','La confirmación automática no recibe credenciales.');
+        $nodeId=$mode==='AUTOMATIC'?identifier($b['nodeId']??null):null;
+        $triggerStorageId=$mode==='AUTOMATIC'?textField($b['eventStorageId']??null,20):null;
+        $triggerEventId=$mode==='AUTOMATIC'?identifier($b['eventId']??null):null;
+        $result=transaction(function()use($u,$s,$action,$on,$mode,$currentPassword,$nodeId,$triggerStorageId,$triggerEventId){
+            query('SELECT id FROM auth_lock WHERE id=1 FOR UPDATE');
+            $actor=sessionUser(true,true); sector($actor,$s);
+            if($mode==='MANUAL') {
+                $record=query('SELECT password_hash FROM users WHERE id=? AND active=1',[$actor['id']])->fetch();
+                if(!$record||!password_verify($currentPassword,$record['password_hash'])) fail(403,'INVALID_PASSWORD','Contraseña actual incorrecta.');
+            }
+            query('SELECT id FROM sectors WHERE id=? FOR UPDATE',[$s]);
+            $current=query('SELECT active FROM manual_alerts WHERE sector_id=? FOR UPDATE',[$s])->fetch();
+            if($current&&((bool)$current['active'])===$on) return ['eventId'=>null,'unchanged'=>true];
+            if($mode==='AUTOMATIC') requireCurrentAnomaly($s,(string)$nodeId,(string)$triggerStorageId,(string)$triggerEventId);
             $gw=query("SELECT id FROM gateways WHERE sector_id=? AND active=1 AND origin='REAL' ORDER BY id LIMIT 1",[$s])->fetch();
             if(!$gw) fail(409,'GATEWAY_UNAVAILABLE','No hay receptor aprovisionado para este sector.');
             $node=query('SELECT id,public_id FROM nodes WHERE gateway_id=? ORDER BY id LIMIT 1',[$gw['id']])->fetch();
             if(!$node) fail(409,'NODE_UNAVAILABLE','No hay nodo aprovisionado para este sector.');
             $seq=(int)query('SELECT COALESCE(MAX(sequence),0) FROM events WHERE node_id=?',[$node['id']])->fetchColumn();
-            $id='MANUAL:'.$s.':'.bin2hex(random_bytes(6));
+            $id=($mode==='AUTOMATIC'?'AUTO:':'MANUAL:').$s.':'.bin2hex(random_bytes(6));
             $payload=['id'=>$id,'nodeId'=>(string)$node['public_id'],'nodeBootId'=>'manual','sequence'=>$seq+1,
                 'type'=>$action==='ACTIVAR'?'ANOMALIA':'NORMAL','origin'=>'REAL','drill'=>false,
                 'receivedAtGatewayUptimeMs'=>0,'freshness'=>'CURRENT','locationSnapshot'=>null,'profileId'=>null,
-                'timeSource'=>'UNSYNCED','utc'=>null,'manualAction'=>$action,'manualActor'=>(string)$u['id']];
+                'timeSource'=>'UNSYNCED','utc'=>null,'manualAction'=>$action,'manualActor'=>(string)$actor['id'],
+                'activationMode'=>$mode,'triggerEventId'=>$triggerEventId];
             query('INSERT INTO events(gateway_id,node_id,node_boot_id,event_id,sequence,type,origin,drill,payload,content_hash) VALUES (?,?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE id=LAST_INSERT_ID(id)',
                 [$gw['id'],$node['id'],'manual',$id,$seq+1,$payload['type'],'REAL',0,json_encode($payload,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES),contentHash($payload)]);
             query('INSERT INTO manual_alerts(sector_id,active,event_id,updated_at) VALUES (?,?,?,UTC_TIMESTAMP(3)) ON DUPLICATE KEY UPDATE active=VALUES(active),event_id=VALUES(event_id),updated_at=UTC_TIMESTAMP(3)',
                 [$s,$on?1:0,$id]);
-            audit($u['id'],$s,'MANUAL_ALERT',$action);
-            recordPublicStatusTransition('MANUAL:'.$id,'MANUAL',$on);
-            return $id;
+            audit($actor['id'],$s,$mode==='MANUAL'?'MANUAL_ALERT':'AUTOMATIC_ALERT_CONFIRM',$action.':'.$id);
+            recordPublicStatusTransition(($mode==='MANUAL'?'MANUAL:':'AUTO:').$id,$mode==='MANUAL'?'MANUAL':'AUTO',$mode==='MANUAL'&&$on);
+            return ['eventId'=>$id,'unchanged'=>false];
         });
-        reply(['ok'=>true,'active'=>$on,'eventId'=>$eventId]);
+        reply(['ok'=>true,'active'=>$on,'eventId'=>$result['eventId'],'unchanged'=>$result['unchanged']]);
+    }
+    if($path==='/api/v1/node-locations' && $method==='GET') {
+        $s=sector($u,$_GET['sectorId']??'');
+        $rows=query("SELECT n.public_id,g.id AS gateway_id,lv.version,lv.latitude,lv.longitude,lv.radius_m,
+                lv.physical_installation_verified
+            FROM nodes n JOIN gateways g ON g.id=n.gateway_id
+            LEFT JOIN node_location_versions lv ON lv.node_id=n.id
+              AND lv.version=(SELECT MAX(lv2.version) FROM node_location_versions lv2 WHERE lv2.node_id=n.id)
+            WHERE g.sector_id=? AND g.active=1 AND g.origin='REAL' ORDER BY n.id LIMIT 101",[$s])->fetchAll();
+        $nodes=array_map(fn($r)=>[
+           'id'=>(string)$r['public_id'],'gatewayId'=>(string)$r['gateway_id'],
+            'version'=>$r['version']===null?0:(int)$r['version'],
+            'location'=>$r['version']===null?null:[
+                'latitude'=>(float)$r['latitude'],'longitude'=>(float)$r['longitude'],
+                'radiusM'=>$r['radius_m']===null?null:(float)$r['radius_m'],
+                'physicalInstallationVerified'=>(bool)$r['physical_installation_verified'],
+                'appliedToHardware'=>false
+            ]
+        ],array_slice($rows,0,100));
+        reply(['sectorId'=>$s,'nodes'=>$nodes,'limit'=>100]);
+    }
+    if($path==='/api/v1/node-locations' && $method==='PATCH') {
+        $b=body(); noExtra($b,['sectorId','gatewayId','nodeId','expectedVersion','latitude','longitude','radiusM','physicalInstallationVerified']);
+        $s=sector($u,$b['sectorId']??null); $nodeId=identifier($b['nodeId']??null);
+        $gatewayId=identifier($b['gatewayId']??null);
+        $expected=integer($b['expectedVersion']??null,2147483646);
+        foreach(['latitude'=>90,'longitude'=>180] as $field=>$max) {
+            $v=$b[$field]??null;
+            if((!is_float($v)&&!is_int($v))||!is_finite((float)$v)||abs((float)$v)>$max) fail(400,'INVALID_LOCATION','Coordenadas inválidas.');
+        }
+        $radius=$b['radiusM']??null;
+        if($radius!==null&&((!is_float($radius)&&!is_int($radius))||!is_finite((float)$radius)||(float)$radius<=0||(float)$radius>1000000)) fail(400,'INVALID_LOCATION','Radio de referencia inválido.');
+        $verified=$b['physicalInstallationVerified']??null;
+        if(!is_bool($verified)) fail(400,'INVALID_LOCATION','Indique si la ubicación fue verificada físicamente.');
+        $version=transaction(function()use($u,$s,$gatewayId,$nodeId,$expected,$b,$radius,$verified){
+            query('SELECT id FROM auth_lock WHERE id=1 FOR UPDATE');
+            $actor=sessionUser(true,true); sector($actor,$s);
+            $node=query("SELECT n.id FROM nodes n JOIN gateways g ON g.id=n.gateway_id
+                WHERE g.id=? AND n.public_id=? AND g.sector_id=? AND g.active=1 AND g.origin='REAL' FOR UPDATE",[$gatewayId,$nodeId,$s])->fetch();
+            if(!$node) fail(404,'NODE_NOT_FOUND','Nodo REAL no encontrado en el sector autorizado.');
+            $current=(int)(query('SELECT COALESCE(MAX(version),0) FROM node_location_versions WHERE node_id=?',[$node['id']])->fetchColumn()?:0);
+            if($current!==$expected) fail(409,'VERSION_CONFLICT','La ubicación cambió. Recargue antes de guardar.');
+            $next=$current+1;
+            query('INSERT INTO node_location_versions(node_id,version,latitude,longitude,radius_m,physical_installation_verified,actor_id)
+                VALUES (?,?,?,?,?,?,?)',[$node['id'],$next,$b['latitude'],$b['longitude'],$radius,$verified?1:0,$actor['id']]);
+            audit($actor['id'],$s,'NODE_LOCATION_UPDATE',$nodeId.':'.$next);
+            return $next;
+        });
+        reply(['version'=>$version,'appliedToHardware'=>false]);
     }
     if(str_starts_with($path,'/api/v1/commands')) fail(501,'CAPABILITY_UNAVAILABLE','El firmware no anuncia comandos autorizados.');
     fail(404,'NOT_FOUND','Ruta no disponible.');

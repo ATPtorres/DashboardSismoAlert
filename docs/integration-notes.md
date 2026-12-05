@@ -54,8 +54,11 @@ cualquier caso la ingesta en MySQL y la API no cambian.
 - `POST /internal/v1/ingest/serial-status` guarda el estado del enlace en `gateway_status`;
   `GET /api/v1/state` lo publica como `serialConnection` (`status`, `port`, `source`, `detail`, `ageMs`).
 - `POST /api/v1/manual-alert` (solo ADMINISTRADOR, con CSRF) activa o finaliza una **alerta general**: escribe un
-  evento real tipo `ANOMALIA`/`NORMAL` en `events` y una fila por sector en `manual_alerts`. No envía comandos
-  ESP-NOW: el protocolo y el firmware no se alteran.
+  evento real tipo `ANOMALIA`/`NORMAL` en `events` y una fila por sector en `manual_alerts`. Las acciones manuales
+  piden la contraseña actual; el timeout web de 10 s solo se acepta si el evento REAL y la telemetría siguen vigentes.
+  No envía comandos ESP-NOW: el protocolo y el firmware no se alteran.
+- `PATCH /api/v1/node-locations` guarda una versión auditada de la ubicación administrativa del nodo. Se muestra
+  solo a sesiones con alcance sectorial y `appliedToHardware=false`; no cambia la ubicación persistida por el emisor.
 - `GET /api/public/status` devuelve `{"estado":"NORMAL"}` o `{"estado":"ALERTA"}` para futuros integradores.
 
 El proceso PHP CLI consulta el JSON V3 cada 250 ms. Solo envía una fila por secuencia nueva, más el último evento identificado por `arranque:evento`. Las escrituras se realizan con el token aleatorio de gateway y las transacciones existentes; el dashboard no recibe el token. La API proyecta las lecturas más recientes únicamente a usuarios autenticados con acceso al sector. La vista pública sigue sin exponer coordenadas ni diagnóstico.
@@ -64,7 +67,7 @@ La edad de la lectura se calcula con `ingested_at` del servidor y el enlace cadu
 
 ## Límites conocidos
 
-1. El endpoint V3 expone el contador del último evento, no un cursor completo del historial. Si el colector permanece detenido durante varias transiciones, no se garantiza recuperar todos los eventos perdidos. El historial/CSV local del receptor permanece como fuente complementaria.
+1. El endpoint V3 expone el contador del último evento, no un cursor completo del historial. `GET /api/historial` devuelve un anillo de 64 filas sin cursor; además, las escrituras NVS se difieren hasta 30 s. No es seguro usarlo como recuperación completa. Si el colector permanece detenido durante varias transiciones, no se garantiza recuperar todos los eventos perdidos. El historial/CSV local del receptor es una fuente complementaria, también limitada.
 2. El recolector necesita que el PC esté conectado al SoftAP y que Apache/MySQL estén activos. Si XAMPP o el PC se apagan, la detección y los actuadores ESP32 continúan autónomos; la persistencia se reanuda al volver.
 3. La integración no convierte el ACK de MySQL en ACK ESP-NOW ni prueba la actuación del buzzer.
 4. Las lecturas de giroscopio, RSSI, cambio, contadores y ubicación quedan preservadas en el payload de telemetría; la vista inicial utiliza aceleración y estado de detección. RMS/peak y ventanas V4 siguen no disponibles.

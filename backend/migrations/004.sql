@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS push_outbox (
   title VARCHAR(120) NOT NULL,
   body VARCHAR(300) NOT NULL,
   source VARCHAR(40) NOT NULL,
-  manual BOOLEAN NOT NULL DEFAULT FALSE,
+  `manual` BOOLEAN NOT NULL DEFAULT FALSE,
   created_at DATETIME(3) NOT NULL DEFAULT (UTC_TIMESTAMP(3)),
   processed_at DATETIME(3) NULL,
   UNIQUE KEY uq_push_transition (transition_key),

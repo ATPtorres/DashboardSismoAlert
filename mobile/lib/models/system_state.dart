@@ -17,7 +17,7 @@ enum SystemState {
   alert(
     raw: 'ALERTA',
     label: 'ALERTA',
-    message: 'Posible actividad sísmica detectada.',
+    message: 'Vibración sobre el criterio configurado. No es predicción sísmica ni aviso oficial.',
     color: Color(0xFFEF4444),
     icon: Icons.warning,
     triggersAlarm: true,

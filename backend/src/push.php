@@ -117,7 +117,7 @@ function pushCopy(string $estado, bool $manual = false): array {
     if ($estado === 'ALERTA') {
         return $manual
             ? ['title' => 'ALERTA MANUAL', 'body' => 'Alerta emitida por administración. Abre SismoAlert.']
-            : ['title' => 'ALERTA SÍSMICA', 'body' => 'Posible actividad sísmica detectada. Abre SismoAlert.'];
+            : ['title' => 'VIBRACIÓN ANÓMALA', 'body' => 'El sensor reporta una vibración sobre el criterio configurado. No es predicción ni aviso oficial. Abre SismoAlert.'];
     }
     return ['title' => 'SismoAlert · Estado normal', 'body' => 'El sistema volvió al estado normal.'];
 }
@@ -145,7 +145,7 @@ function recordPublicStatusTransition(string $sourceKey, string $source = 'SUMMA
 
         $copy = pushCopy($current, $manual);
         $transitionKey = hash('sha256', $sourceKey.'|'.$current);
-        $inserted = query('INSERT IGNORE INTO push_outbox(transition_key,estado,title,body,source,manual) VALUES (?,?,?,?,?,?)',
+        $inserted = query('INSERT IGNORE INTO push_outbox(transition_key,estado,title,body,source,`manual`) VALUES (?,?,?,?,?,?)',
             [$transitionKey, $current, $copy['title'], $copy['body'], substr($source, 0, 40), $manual ? 1 : 0]);
         if ($inserted->rowCount() !== 1) return;
 
@@ -338,7 +338,7 @@ function pushWorkerProcess(int $limit = 50, ?callable $sender = null): array {
         }
         if (!$claimedIds) return [];
         $marks = implode(',', array_fill(0, count($claimedIds), '?'));
-        return query('SELECT d.id,d.device_token_id,d.attempts,o.id AS outbox_id,o.estado,o.title,o.body,o.transition_key,o.manual,o.created_at,t.token_hash,t.token_cipher '
+        return query('SELECT d.id,d.device_token_id,d.attempts,o.id AS outbox_id,o.estado,o.title,o.body,o.transition_key,o.`manual`,o.created_at,t.token_hash,t.token_cipher '
             .'FROM push_deliveries d JOIN push_outbox o ON o.id=d.outbox_id JOIN device_tokens t ON t.id=d.device_token_id '
             .'WHERE d.id IN ('.$marks.')', $claimedIds)->fetchAll();
     });

@@ -8,6 +8,10 @@ export const labels = {
   ERROR_COMUNICACION: 'Error de comunicación', SENSOR_CAIDO: 'Sensor con fallo', SENSOR_RECUPERADO: 'Sensor recuperado',
 };
 const nonnegative = x => Number.isSafeInteger(x) && x >= 0;
+const knownOrFuture = (value, known) => known.includes(value)
+  || value === 'DESCONOCIDO'
+  || (typeof value === 'string' && /^FUTURO_[A-Z][A-Z0-9_]{0,31}$/.test(value));
+const recognized = (value, known) => known.includes(value) ? value : 'DESCONOCIDO';
 export function validLocation(p) {
   return p != null && Number.isFinite(p.latitude) && Math.abs(p.latitude) <= 90 && Number.isFinite(p.longitude) && Math.abs(p.longitude) <= 180;
 }
@@ -20,7 +24,16 @@ export function validateSnapshot(s) {
   if (!s || s.schemaVersion !== 1 || !['REAL', 'SIMULATED'].includes(s.dataOrigin) || !Array.isArray(s.nodes) || s.nodes.length > 20) throw new Error('Contrato de estado desconocido o inválido.');
   for (const n of s.nodes) {
     if (!n || !['string', 'number'].includes(typeof n.id) || String(n.id).length > 64 || typeof n.bootId !== 'string' || n.bootId.length > 64 || !nonnegative(n.sequence) || !nonnegative(n.lastRxAgeMs) || !nonnegative(n.staleAfterMs) || n.staleAfterMs < 1 || n.staleAfterMs > 60000) throw new Error('Identidad o vigencia del nodo inválida.');
-    if (!['ESPERANDO_DATOS', 'VIGENTE', 'DEGRADADO', 'SIN_ENLACE'].includes(n.linkState) || !['OK', 'ERROR_SENSOR', 'DESCONOCIDO'].includes(n.sensorState) || !['NORMAL', 'ANOMALIA', 'CALIBRANDO', 'PERFIL_NO_VALIDO', 'NO_DISPONIBLE'].includes(n.detectionState)) throw new Error('Estado del nodo inválido.');
+    if (!knownOrFuture(n.linkState, ['ESPERANDO_DATOS', 'VIGENTE', 'DEGRADADO', 'SIN_ENLACE']) || !knownOrFuture(n.sensorState, ['OK', 'ERROR_SENSOR']) || !knownOrFuture(n.detectionState, ['NORMAL', 'ANOMALIA', 'CALIBRANDO', 'PERFIL_NO_VALIDO', 'NO_DISPONIBLE'])) throw new Error('Estado del nodo inválido.');
+    if (n.configuredLocation !== undefined && n.configuredLocation !== null
+      && (!validLocation(n.configuredLocation)
+        || !['string', 'number'].includes(typeof n.configuredLocation.version)
+        || !Number.isSafeInteger(Number(n.configuredLocation.version)) || Number(n.configuredLocation.version) < 1
+        || ![true, false].includes(n.configuredLocation.physicalInstallationVerified)
+        || n.configuredLocation.appliedToHardware !== false
+        || (n.configuredLocation.radiusM !== null && n.configuredLocation.radiusM !== undefined && locationRadius(n.configuredLocation) === null))) {
+      throw new Error('Ubicación administrativa del nodo inválida.');
+    }
   }
   return s;
 }
@@ -29,12 +42,12 @@ export function deriveState(snapshot, receivedAt, now, receiverAvailable = true)
   const base = {receiver: receiverAvailable ? 'DISPONIBLE' : 'NO_DISPONIBLE', link: 'ESPERANDO_DATOS', sensor: 'DESCONOCIDO', detection: 'ESPERANDO_DATOS', ageMs: null, axes: null, node: n ?? null, origin: snapshot?.dataOrigin ?? 'REAL'};
   if (!n) return base;
   const age = n.lastRxAgeMs + Math.max(0, now - receivedAt);
-  base.ageMs = age; base.sensor = n.sensorState;
-  base.link = age >= n.staleAfterMs ? 'SIN_ENLACE' : n.linkState;
+  base.ageMs = age; base.sensor = recognized(n.sensorState, ['OK', 'ERROR_SENSOR']);
+  base.link = age >= n.staleAfterMs ? 'SIN_ENLACE' : recognized(n.linkState, ['ESPERANDO_DATOS', 'VIGENTE', 'DEGRADADO', 'SIN_ENLACE']);
   const m = n.measurement;
   const validAxes = m?.valid === true && ['x', 'y', 'z'].every(a => Number.isFinite(m.accelerationG?.[a]) && Math.abs(m.accelerationG[a]) <= 16);
   const valid = receiverAvailable && base.link === 'VIGENTE' && base.sensor === 'OK' && validAxes;
-  base.detection = valid ? n.detectionState : 'NO_DISPONIBLE';
+  base.detection = valid ? recognized(n.detectionState, ['NORMAL', 'ANOMALIA', 'CALIBRANDO', 'PERFIL_NO_VALIDO', 'NO_DISPONIBLE']) : 'NO_DISPONIBLE';
   if (valid && base.detection === 'NORMAL' && !['PROVISIONAL_REFERENCE', 'VALIDATED'].includes(n.calibration?.status)) base.detection = 'PERFIL_NO_VALIDO';
   if (valid && !['CALIBRANDO', 'PERFIL_NO_VALIDO', 'NO_DISPONIBLE'].includes(base.detection)) base.axes = {...m.accelerationG};
   return base;

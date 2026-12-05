@@ -2,6 +2,20 @@
 declare(strict_types=1);
 require_once __DIR__.'/core.php';
 require_once __DIR__.'/push.php';
+function eventTypeAllowed(mixed $type): bool {
+    return is_string($type) && (
+        in_array($type,['ANOMALIA','NORMAL','ERROR_SENSOR','SIN_ENLACE','REINICIO','CALIBRANDO','PERFIL_NO_VALIDO',
+            'RECEPTOR_DESCONECTADO','RECEPTOR_RECONECTADO','EMISOR_DESCONECTADO','EMISOR_RECONECTADO',
+            'ERROR_COMUNICACION','SENSOR_CAIDO','SENSOR_RECUPERADO','DESCONOCIDO'],true)
+        || preg_match('/^FUTURO_[A-Z][A-Z0-9_]{0,31}$/D',$type)===1
+    );
+}
+function detectionStateAllowed(mixed $state): bool {
+    return is_string($state) && (
+        in_array($state,['NORMAL','ALERTA','REFERENCIA','ERROR_SENSOR','SIN_ENLACE','DESCONOCIDO'],true)
+        || preg_match('/^FUTURO_[A-Z][A-Z0-9_]{0,31}$/D',$state)===1
+    );
+}
 function validateLocation(mixed $loc): void {
     if($loc===null) return;
     if(!is_array($loc)||array_is_list($loc)) fail(400,'INVALID_LOCATION','Ubicación inválida.');
@@ -20,7 +34,7 @@ function recordCommEvent(array $gw,string $nodeId,int $sequence,string $type,str
     $id='COMM:'.$type.':'.bin2hex(random_bytes(8));
     $payload=['id'=>$id,'nodeId'=>$nodeId,'nodeBootId'=>'comm','sequence'=>max(0,$sequence),
         'type'=>$type,'origin'=>$gw['origin'],'drill'=>false,'receivedAtGatewayUptimeMs'=>0,
-        'freshness'=>'CURRENT','locationSnapshot'=>null,'profileId'=>null,
+        'freshness'=>'CURRENT','locationSnapshot'=>null,'profileId'=>null,'syntheticCommunication'=>true,
         'timeSource'=>'UNSYNCED','utc'=>null,'message'=>$message,'detail'=>$detail];
     query('INSERT INTO events(gateway_id,node_id,node_boot_id,event_id,sequence,type,origin,drill,payload,content_hash) VALUES (?,?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE id=LAST_INSERT_ID(id)',
         [$gw['id'],$node['id'],'comm',$id,max(0,$sequence),$type,$gw['origin'],0,json_encode($payload,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES),contentHash($payload)]);
@@ -87,7 +101,7 @@ function handleInternal(string $path,string $method): never {
             if($isEvent) {
                 noExtra($e,['id','nodeId','nodeBootId','sequence','type','origin','drill','receivedAtGatewayUptimeMs','freshness','locationSnapshot','profileId','ack','timeSource','utc']);
                 $eventId=identifier($e['id']??null);
-                if(!in_array($e['type']??null,['ANOMALIA','NORMAL','ERROR_SENSOR','SIN_ENLACE','REINICIO','CALIBRANDO','PERFIL_NO_VALIDO'],true)) fail(400,'INVALID_TYPE','Tipo de evento inválido.');
+                if(!eventTypeAllowed($e['type']??null)) fail(400,'INVALID_TYPE','Tipo de evento inválido.');
                 if(!in_array($e['freshness']??null,['CURRENT','HISTORICAL','UNKNOWN'],true)) fail(400,'INVALID_FRESHNESS','Vigencia inválida.');
                 if(($e['timeSource']??null)!=='UNSYNCED'||($e['utc']??null)!==null) fail(400,'TIME_NOT_SUPPORTED','Contrato inicial: tiempo monotónico sin UTC de medición.');
                 if(($e['profileId']??null)!==null) identifier($e['profileId']);
@@ -108,7 +122,7 @@ function handleInternal(string $path,string $method): never {
                     foreach(['x','y','z'] as $a) if(!isset($axes[$a])||(!is_float($axes[$a])&&!is_int($axes[$a]))||!is_finite((float)$axes[$a])||abs($axes[$a])>16) fail(400,'INVALID_MEASUREMENT','Ejes fuera de rango (g).');
                 } elseif(($e['accelerationG']??null)!==null) fail(400,'INVALID_MEASUREMENT','Ejes inválidos deben ser null.');
                 foreach(['link','sensorOK','referenceReady','noAck'] as $field) if(array_key_exists($field,$e)&&!is_bool($e[$field])) fail(400,'INVALID_MEASUREMENT','Indicador '.$field.' inválido.');
-                if(isset($e['detectionState'])&&!in_array($e['detectionState'],['NORMAL','ALERTA','REFERENCIA','ERROR_SENSOR','SIN_ENLACE'],true)) fail(400,'INVALID_MEASUREMENT','Estado de detección inválido.');
+                if(isset($e['detectionState'])&&!detectionStateAllowed($e['detectionState'])) fail(400,'INVALID_MEASUREMENT','Estado de detección inválido.');
                 foreach(['emitterUptimeMs','ageAtObservationMs','eventNumber','confirmedEventNumber'] as $field) if(array_key_exists($field,$e)) integer($e[$field]);
                 if(array_key_exists('changeG',$e)&&(!is_numeric($e['changeG'])||!is_finite((float)$e['changeG'])||(float)$e['changeG']<0||(float)$e['changeG']>8)) fail(400,'INVALID_MEASUREMENT','Cambio de aceleración inválido.');
                 if(array_key_exists('gyroscopeDps',$e)) {

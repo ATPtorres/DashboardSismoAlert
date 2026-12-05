@@ -23,9 +23,14 @@ void main() {
       expect(update.sentAt, DateTime.utc(2026, 12, 4, 10));
     });
 
-    test('ignores messages without a known public state', () {
+    test('ignores malformed states and preserves bounded unknown future states', () {
       expect(PushUpdate.fromData({}), isNull);
-      expect(PushUpdate.fromData({'estado': 'DESCONOCIDO'}), isNull);
+      final unknown = PushUpdate.fromData({'estado': 'FUTURO_ESTADO'});
+      expect(unknown, isNotNull);
+      expect(unknown!.state, SystemState.unknown);
+      expect(unknown.isAlert, isFalse);
+      expect(PushUpdate.fromData({'estado': 'ALERTA<script>'}), isNull);
+      expect(PushUpdate.fromData({'estado': 'UNRECOGNIZED'}), isNull);
     });
 
     test('uses transition time rather than delayed delivery time', () {
@@ -88,7 +93,11 @@ void main() {
         'receivedAt': '2026-12-04T09:59:59Z',
       });
       expect(gate.accept(older!), isFalse);
-      expect(LiveUpdate.fromJson({'type': 'status', 'estado': 'DESCONOCIDO'}), isNull);
+      final unknown = LiveUpdate.fromJson({'type': 'status', 'estado': 'FUTURO_ESTADO'});
+      expect(unknown, isNotNull);
+      expect(unknown!.state, SystemState.unknown);
+      expect(LiveUpdate.fromJson({'type': 'status', 'estado': 'ALERTA<script>'}), isNull);
+      expect(LiveUpdate.fromJson({'type': 'status', 'estado': 'UNRECOGNIZED'}), isNull);
     });
   });
 }

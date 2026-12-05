@@ -17,9 +17,12 @@ function same(mixed $expected, mixed $actual, string $message = ''): void {
 
 putenv('PUSH_TOKEN_KEY='.str_repeat('ab', 32));
 
-check('push copy distinguishes manual and seismic alert', function () {
+check('push copy distinguishes manual and experimental vibration alert', function () {
     same('ALERTA MANUAL', pushCopy('ALERTA', true)['title']);
-    same('ALERTA SÍSMICA', pushCopy('ALERTA', false)['title']);
+    same('VIBRACIÓN ANÓMALA', pushCopy('ALERTA', false)['title']);
+    if (!str_contains(pushCopy('ALERTA', false)['body'], 'No es predicción ni aviso oficial')) {
+        throw new RuntimeException('experimental alert disclaimer is missing');
+    }
     same('SismoAlert · Estado normal', pushCopy('NORMAL')['title']);
 });
 

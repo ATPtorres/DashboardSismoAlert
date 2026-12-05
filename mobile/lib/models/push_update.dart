@@ -31,9 +31,14 @@ class PushUpdate {
     String? body,
   }) {
     final raw = (data['estado'] ?? data['state'] ?? '').toString().trim();
-    if (raw.isEmpty) return null;
+    if (raw.isEmpty ||
+        raw.length > 40 ||
+        !RegExp(
+          r'^(NORMAL|ALERTA|ALERTA_MANUAL|SIN_ENLACE|REFERENCIA|ERROR_SENSOR|DESCONOCIDO|FUTURO_[A-Z][A-Z0-9_]{0,31})$',
+        ).hasMatch(raw)) {
+      return null;
+    }
     final parsed = SystemState.fromRaw(raw);
-    if (parsed == SystemState.unknown) return null;
     final eventId = (data['transitionId'] ?? data['eventId'] ?? '').toString();
     final sequenceRaw = data['sequence'];
     final sequence = sequenceRaw is int

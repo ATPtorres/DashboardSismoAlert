@@ -1,6 +1,7 @@
 -- Importar una sola vez desde phpMyAdmin.
 -- Esquema inicial + índices de backend/migrations/002.sql + tablas de
--- backend/migrations/003.sql (estado serial/alerta manual) y 004.sql (push).
+-- backend/migrations/003.sql (estado serial/alerta manual), 004.sql (push)
+-- y 006.sql (ubicaciones administrativas de nodos).
 CREATE DATABASE IF NOT EXISTS sismoalert CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 USE sismoalert;
 
@@ -66,7 +67,7 @@ CREATE TABLE IF NOT EXISTS push_state (
 CREATE TABLE IF NOT EXISTS push_outbox (
  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, transition_key CHAR(64) NOT NULL,
  estado ENUM('NORMAL','ALERTA') NOT NULL, title VARCHAR(120) NOT NULL, body VARCHAR(300) NOT NULL,
- source VARCHAR(40) NOT NULL, manual BOOLEAN NOT NULL DEFAULT FALSE,
+ source VARCHAR(40) NOT NULL, `manual` BOOLEAN NOT NULL DEFAULT FALSE,
  created_at DATETIME(3) NOT NULL DEFAULT (UTC_TIMESTAMP(3)), processed_at DATETIME(3) NULL,
  UNIQUE KEY uq_push_transition(transition_key), KEY idx_push_outbox_open(processed_at,id));
 CREATE TABLE IF NOT EXISTS push_deliveries (
@@ -86,3 +87,17 @@ CREATE TABLE IF NOT EXISTS push_rate_limits (
  KEY idx_push_rate_expires(expires_at));
 INSERT IGNORE INTO push_state(id,estado,updated_at) VALUES (1,'NORMAL',UTC_TIMESTAMP(3));
 INSERT IGNORE INTO schema_migrations(version) VALUES (4);
+CREATE TABLE IF NOT EXISTS node_location_versions (
+  node_id BIGINT UNSIGNED NOT NULL,
+  version INT UNSIGNED NOT NULL,
+  latitude DECIMAL(10,7) NOT NULL,
+  longitude DECIMAL(10,7) NOT NULL,
+  radius_m DECIMAL(10,2) NULL,
+  physical_installation_verified BOOLEAN NOT NULL DEFAULT FALSE,
+  actor_id BIGINT UNSIGNED NOT NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT (UTC_TIMESTAMP(3)),
+  PRIMARY KEY(node_id,version),
+  FOREIGN KEY(node_id) REFERENCES nodes(id),
+  FOREIGN KEY(actor_id) REFERENCES users(id)
+);
+INSERT IGNORE INTO schema_migrations(version) VALUES (6);
