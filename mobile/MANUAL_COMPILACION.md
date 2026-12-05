@@ -299,6 +299,11 @@ flutter build appbundle --release --dart-define=API_BASE_URL=https://...
   - Botón **Cómo evacuar** abre el plano sin detener la alarma.
 - **Sin conexión**: se muestra el último estado guardado con aviso de "Sin
   conexión" y su fecha. No se dispara la sirena por un estado almacenado antiguo.
+  Al perder el servidor aparece una sola vez por cada interrupción el acceso al
+  respaldo Softapp. Conecta el teléfono a `SismoAlert_Offline`, desactiva los
+  datos móviles, y abre `http://192.168.4.1/?v=3` desde el aviso. El Wi-Fi debe
+  permanecer encendido para llegar al ESP32; si Android lo indica, mantén la
+  conexión a la red aunque no tenga Internet.
 - **Almacenamiento local**: último estado, última actualización y última alerta
   (SharedPreferences), además del UUID anónimo de instalación y el cursor de
   push. El token FCM no se guarda en claro.

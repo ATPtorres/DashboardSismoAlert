@@ -1,0 +1,109 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:package_info_plus/package_info_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sismoalert_mobile/config.dart';
+import 'package:sismoalert_mobile/controller/status_controller.dart';
+import 'package:sismoalert_mobile/models/system_state.dart';
+import 'package:sismoalert_mobile/services/alarm_service.dart';
+import 'package:sismoalert_mobile/services/api_client.dart';
+import 'package:sismoalert_mobile/services/local_store.dart';
+import 'package:sismoalert_mobile/ui/home_screen.dart';
+
+class OfflineApi extends ApiClient {
+  OfflineApi() : super(defaultBaseUrl: 'https://example.test');
+
+  bool fail = true;
+
+  @override
+  Future<SystemState> fetchStatus() async {
+    if (fail) throw ApiException('sin red');
+    return SystemState.normal;
+  }
+}
+
+class NoopAlarm implements AlarmRunner {
+  @override
+  bool get isRunning => false;
+
+  @override
+  Future<void> start(SystemState state) async {}
+
+  @override
+  Future<void> stop() async {}
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  const backupChannel = MethodChannel('com.sismoalert/mobile/backup');
+  final calls = <MethodCall>[];
+
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    PackageInfo.setMockInitialValues(
+      appName: 'SismoAlert',
+      packageName: 'com.sismoalert.sismoalert_mobile',
+      version: '1.0.0',
+      buildNumber: '1',
+      buildSignature: '',
+    );
+    calls.clear();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(backupChannel, (call) async {
+      calls.add(call);
+      return null;
+    });
+  });
+
+  tearDown(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(backupChannel, null);
+  });
+
+  testWidgets(
+      'shows the Softapp fallback once per outage and opens its actions',
+      (tester) async {
+    final api = OfflineApi();
+    final controller = StatusController(
+      api: api,
+      store: LocalStore(),
+      alarm: NoopAlarm(),
+    );
+    await controller.loadPersisted();
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(home: HomeScreen(controller: controller)),
+    );
+    await controller.refresh();
+    await tester.pumpAndSettle();
+
+    expect(find.text('¿Sin internet?'), findsOneWidget);
+    expect(find.textContaining('SismoAlert_Offline'), findsOneWidget);
+    expect(find.textContaining('Desactiva los datos móviles'), findsOneWidget);
+
+    await tester.tap(find.text('Abrir Wi-Fi'));
+    await tester.pump();
+    await tester.tap(find.text('Abrir panel'));
+    await tester.pump();
+    expect(calls.map((call) => call.method),
+        ['openWifiSettings', 'openBackupPanel']);
+    expect(calls.last.arguments, {'url': AppConfig.backupPanelUrl});
+
+    await tester.tap(find.text('Cerrar'));
+    await tester.pumpAndSettle();
+    await controller.refresh();
+    await tester.pumpAndSettle();
+    expect(find.text('¿Sin internet?'), findsNothing);
+
+    api.fail = false;
+    await controller.refresh();
+    await tester.pumpAndSettle();
+    api.fail = true;
+    await controller.refresh();
+    await tester.pumpAndSettle();
+    expect(find.text('¿Sin internet?'), findsOneWidget);
+  });
+}

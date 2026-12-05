@@ -1,10 +1,14 @@
 package com.sismoalert.sismoalert_mobile
 
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -38,6 +42,39 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.sismoalert/mobile/backup"
+        ).setMethodCallHandler { call, result ->
+            val intent = when (call.method) {
+                "openWifiSettings" -> Intent(Settings.ACTION_WIFI_SETTINGS)
+                "openBackupPanel" -> {
+                    val url = call.argument<String>("url")
+                    val uri = url?.let(Uri::parse)
+                    if (uri == null || uri.scheme != "http" || uri.host != "192.168.4.1") {
+                        result.error("INVALID_URL", "La dirección del panel no es válida.", null)
+                        return@setMethodCallHandler
+                    }
+                    Intent(Intent.ACTION_VIEW, uri)
+                }
+                else -> null
+            }
+            if (intent == null) {
+                result.notImplemented()
+            } else {
+                try {
+                    startActivity(intent)
+                    result.success(null)
+                } catch (error: ActivityNotFoundException) {
+                    result.error(
+                        "ACTIVITY_NOT_FOUND",
+                        "No hay una aplicación disponible para abrir esta opción.",
+                        null
+                    )
+                }
+            }
+        }
     }
 
     private fun startVibration() {

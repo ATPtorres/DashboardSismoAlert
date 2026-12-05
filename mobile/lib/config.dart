@@ -9,6 +9,10 @@ class AppConfig {
     defaultValue: 'https://sismoalert.local',
   );
 
+  static const String backupWifiSsid = 'SismoAlert_Offline';
+  static const String backupWifiPassword = 'SismoAlert2026';
+  static const String backupPanelUrl = 'http://192.168.4.1/?v=3';
+
   /// WSS independiente para actualizaciones en primer plano. Si se deja vacío
   /// se deduce del host de la API y del puerto WS_PORT. El sondeo sigue activo
   /// como respaldo aunque el WebSocket esté deshabilitado o caído.

@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
+import '../config.dart';
 import '../controller/status_controller.dart';
+import '../services/backup_access.dart';
 import '../theme.dart';
 import 'alarm_overlay.dart';
 import 'evacuation_view.dart';
@@ -18,17 +21,132 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int _index = 0;
+  final BackupAccess _backupAccess = BackupAccess();
+  bool _offlineDialogShownForOutage = false;
+  BuildContext? _offlineDialogContext;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    widget.controller.addListener(_handleConnectionChange);
+    WidgetsBinding.instance
+        .addPostFrameCallback((_) => _maybeShowOfflineDialog());
+  }
+
+  @override
+  void didUpdateWidget(covariant HomeScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller == widget.controller) return;
+    oldWidget.controller.removeListener(_handleConnectionChange);
+    widget.controller.addListener(_handleConnectionChange);
+    _offlineDialogShownForOutage = false;
+    _maybeShowOfflineDialog();
   }
 
   @override
   void dispose() {
+    widget.controller.removeListener(_handleConnectionChange);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  void _handleConnectionChange() {
+    if (widget.controller.online) {
+      _offlineDialogShownForOutage = false;
+      final dialogContext = _offlineDialogContext;
+      _offlineDialogContext = null;
+      if (dialogContext != null && dialogContext.mounted) {
+        Navigator.of(dialogContext).pop();
+      }
+      return;
+    }
+    _maybeShowOfflineDialog();
+  }
+
+  void _maybeShowOfflineDialog() {
+    final controller = widget.controller;
+    if (!mounted ||
+        controller.online ||
+        controller.lastAttempt == null ||
+        _offlineDialogShownForOutage) {
+      return;
+    }
+    _offlineDialogShownForOutage = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || controller.online) {
+        _offlineDialogShownForOutage = false;
+        return;
+      }
+      showDialog<void>(
+        context: context,
+        builder: (dialogContext) {
+          _offlineDialogContext = dialogContext;
+          return AlertDialog(
+            icon: const Icon(Icons.wifi_off, color: kOrange, size: 32),
+            title: const Text('¿Sin internet?'),
+            content: const Text(
+              'Usa el sistema de respaldo Softapp.\n\n'
+              '1. Conéctate al Wi-Fi ${AppConfig.backupWifiSsid} '
+              '(clave: ${AppConfig.backupWifiPassword}).\n'
+              '2. Desactiva los datos móviles y mantén el Wi-Fi encendido. '
+              'Si Android avisa que la red no tiene internet, elige permanecer conectado.\n'
+              '3. Vuelve aquí y abre el panel del receptor.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: const Text('Cerrar'),
+              ),
+              OutlinedButton.icon(
+                onPressed: () =>
+                    _runBackupAction(_backupAccess.openWifiSettings),
+                icon: const Icon(Icons.settings, size: 18),
+                label: const Text('Abrir Wi-Fi'),
+              ),
+              FilledButton.icon(
+                onPressed: () => _runBackupAction(_backupAccess.openPanel),
+                icon: const Icon(Icons.open_in_browser, size: 18),
+                label: const Text('Abrir panel'),
+              ),
+            ],
+          );
+        },
+      ).whenComplete(() {
+        _offlineDialogContext = null;
+      });
+    });
+  }
+
+  Future<void> _runBackupAction(Future<void> Function() action) async {
+    try {
+      await action();
+    } on PlatformException catch (error) {
+      await _showBackupActionError(
+        error.message ?? 'No se pudo abrir la opción solicitada.',
+      );
+    } on MissingPluginException {
+      await _showBackupActionError(
+        'La acción de respaldo no está disponible en este dispositivo.',
+      );
+    }
+  }
+
+  Future<void> _showBackupActionError(String message) async {
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('No se pudo abrir'),
+        content: Text(message),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Cerrar'),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -149,7 +267,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   lastUpdate: controller.lastUpdate,
                   onEvacuate: () {
                     Navigator.of(context).push(
-                      MaterialPageRoute(builder: (_) => const EvacuationScreen()),
+                      MaterialPageRoute(
+                          builder: (_) => const EvacuationScreen()),
                     );
                   },
                   onSilence: controller.silenceAlarm,
