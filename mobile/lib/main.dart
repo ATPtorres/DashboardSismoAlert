@@ -4,6 +4,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'app.dart';
 import 'controller/status_controller.dart';
 import 'services/alarm_service.dart';
+import 'services/accessibility_settings.dart';
 import 'services/api_client.dart';
 import 'services/firebase_push_gateway.dart';
 import 'services/local_store.dart';
@@ -23,12 +24,14 @@ Future<void> main() async {
 
   final api = ApiClient();
   final store = LocalStore();
+  final accessibility = AccessibilitySettings(store);
   final alarm = AlarmService(notifications);
   final controller = StatusController(api: api, store: store, alarm: alarm);
 
   try {
     await controller.loadPersisted();
   } catch (_) {}
+  await accessibility.load();
 
   final push = PushCoordinator(
     api: api,
@@ -41,7 +44,7 @@ Future<void> main() async {
   );
   controller.attachPush(push);
 
-  runApp(SismoAlertApp(controller: controller));
+  runApp(SismoAlertApp(controller: controller, accessibility: accessibility));
 
   controller.start();
 }

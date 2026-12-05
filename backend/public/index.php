@@ -54,6 +54,7 @@ try {
     if($path==='/api/public/status' && $method==='GET') reply(publicStatus());
     if($path==='/api/public/push/token' && $method==='POST') pushRegisterEndpoint();
     if($path==='/api/public/push/token/revoke' && $method==='POST') pushRevokeEndpoint();
+    if($path==='/api/public/push/test' && $method==='POST') pushTestEndpoint();
     if($path==='/api/estado') fail(501,'LEGACY_UNAVAILABLE','Adaptador pendiente del JSON real del receptor.');
     if($path==='/api/v1/session' && $method==='POST') {
         $b=body(); noExtra($b,['username','password']); $name=textField($b['username']??null,80); $pass=textField($b['password']??null,128);
@@ -74,12 +75,13 @@ try {
         $token=bin2hex(random_bytes(32));
         transaction(function()use($u,$token){
             query('INSERT INTO sessions VALUES (?,?,?,DATE_ADD(UTC_TIMESTAMP(3),INTERVAL 8 HOUR))',[hash('sha256',$token),$u['id'],$u['auth_version']]);
+            query('UPDATE users SET last_login_at=UTC_TIMESTAMP(3) WHERE id=?',[$u['id']]);
             foreach(scopes((string)$u['id']) as $s) audit((string)$u['id'],$s,'LOGIN',(string)$u['id']);
         });
         cookie($token,time()+28800); reply(['csrfToken'=>csrfToken($token),'user'=>['id'=>(string)$u['id'],'username'=>$u['username'],'role'=>$u['role'],'sectors'=>scopes((string)$u['id'])]]);
     }
     if($internal) { require __DIR__.'/../src/ingest.php'; handleInternal($path,$method); }
-    $admin=in_array($path,['/api/v1/info','/api/v1/events','/api/v1/config','/api/v1/node-locations','/api/v1/users','/api/v1/audit','/api/v1/manual-alert'],true)||str_starts_with($path,'/api/v1/users/')||str_starts_with($path,'/api/v1/export/')||str_starts_with($path,'/api/v1/commands');
+    $admin=in_array($path,['/api/v1/info','/api/v1/events','/api/v1/incidents','/api/v1/config','/api/v1/node-locations','/api/v1/users','/api/v1/audit','/api/v1/manual-alert'],true)||str_starts_with($path,'/api/v1/users/')||str_starts_with($path,'/api/v1/incidents/')||str_starts_with($path,'/api/v1/export/')||str_starts_with($path,'/api/v1/commands');
     $u=sessionUser($admin,$mutation);
     if($path==='/api/v1/me' && $method==='GET') reply(['user'=>$u,'csrfToken'=>csrfToken(sessionToken())]);
     if($path==='/api/v1/session' && $method==='DELETE') {
@@ -144,8 +146,14 @@ try {
     }
     if($path==='/api/v1/info' && $method==='GET') reply(['apiVersion'=>1,'receiverIntegrated'=>true,'firmwareVersion'=>'SismoAlert Integral V3','capabilities'=>['hardwareCommands'=>false,'windowMetrics'=>false,'legacyAdapter'=>false,'telemetryIngestion'=>true,'espNowV3'=>true],'limits'=>['eventPage'=>50,'batch'=>20,'bodyBytes'=>65536,'chartPoints'=>240],'sectors'=>$u['sectors']]);
     if($path==='/api/v1/users' && $method==='GET') {
-        $rows=query('SELECT id,username,role,active FROM users ORDER BY id LIMIT 501')->fetchAll();
-        $rows=array_values(array_filter(array_map(function($r){$r['id']=(string)$r['id'];$r['active']=(bool)$r['active'];$r['sectors']=scopes($r['id']);return $r;},$rows),fn($r)=>count($r['sectors'])>0&&!array_diff($r['sectors'],$u['sectors'])));
+        $rows=query('SELECT u.id,u.username,u.role,u.active,u.last_login_at,
+                (SELECT COUNT(*) FROM sessions s WHERE s.user_id=u.id AND s.auth_version=u.auth_version AND s.expires_at>UTC_TIMESTAMP(3)) AS active_sessions
+            FROM users u ORDER BY u.id LIMIT 501')->fetchAll();
+        $rows=array_values(array_filter(array_map(function($r){
+            $r['id']=(string)$r['id'];$r['active']=(bool)$r['active'];$r['active_sessions']=(int)$r['active_sessions'];
+            $r['last_login_at']=$r['last_login_at']?str_replace(' ','T',$r['last_login_at']).'Z':null;
+            $r['sectors']=scopes($r['id']);return $r;
+        },$rows),fn($r)=>count($r['sectors'])>0&&!array_diff($r['sectors'],$u['sectors'])));
         reply(['users'=>array_slice($rows,0,500),'limit'=>500]);
     }
     if($path==='/api/v1/users' && $method==='POST') {
@@ -178,6 +186,26 @@ try {
             foreach(array_unique([...$old,...$ss]) as $s) audit($u['id'],$s,'USER_UPDATE',$id);
         }); reply(['ok'=>true,'sessionsRevoked'=>true]);
     }
+    if(preg_match('#^/api/v1/users/([1-9][0-9]*)/sessions$#D',$path,$match) && $method==='DELETE') {
+        $id=$match[1];
+        $revoked=transaction(function()use($id){
+            query('SELECT id FROM auth_lock WHERE id=1 FOR UPDATE');
+            $actor=sessionUser(true,true);
+            $target=query('SELECT id FROM users WHERE id=? FOR UPDATE',[$id])->fetch();
+            if(!$target) fail(404,'NOT_FOUND','Cuenta no encontrada.');
+            $targetSectors=scopes($id);
+            if(!$targetSectors||array_diff($targetSectors,$actor['sectors'])) fail(403,'SECTOR_FORBIDDEN','Cuenta fuera de su alcance.');
+            $count=query('SELECT COUNT(*) FROM sessions WHERE user_id=? AND expires_at>UTC_TIMESTAMP(3)',[$id])->fetchColumn();
+            query('DELETE FROM sessions WHERE user_id=?',[$id]);
+            foreach($targetSectors as $s) audit($actor['id'],$s,'SESSION_REVOKE',$id);
+            return (int)$count;
+        });
+        reply(['ok'=>true,'revoked'=>$revoked,'selfRevoked'=>$id===$u['id']]);
+    }
+    if($path==='/api/v1/incidents'||str_starts_with($path,'/api/v1/incidents/')) {
+        require __DIR__.'/../src/incident_workflow.php';
+        handleIncidents($u,$path,$method);
+    }
     if($path==='/api/v1/config') {
         $b=$method==='PATCH'?body():[]; $s=sector($u,$b['sectorId']??$_GET['sectorId']??'');
         if($method==='GET') {
@@ -198,10 +226,41 @@ try {
         }
     }
     if($path==='/api/v1/audit' && $method==='GET') {
-        $s=sector($u,$_GET['sectorId']??''); $cursor=$_GET['cursor']??'0'; if(!preg_match('/^\d{1,20}$/D',$cursor)) fail(400,'INVALID_CURSOR','Cursor inválido.');
-        $rows=query('SELECT id,actor_id,action,resource,outcome,created_at,correlation_id FROM audit_logs WHERE sector_id=? AND id>? ORDER BY id LIMIT 50',[$s,$cursor])->fetchAll();
-        foreach($rows as &$r) { $r['id']=(string)$r['id']; $r['actor_id']=$r['actor_id']===null?null:(string)$r['actor_id']; }
-        reply(['items'=>$rows,'timeSource'=>'SERVER_UTC','nextCursor'=>$rows?end($rows)['id']:null]);
+        $s=sector($u,$_GET['sectorId']??'');
+        $cursor=$_GET['cursor']??'0';if(!is_string($cursor)||!preg_match('/^\d{1,20}$/D',$cursor))fail(400,'INVALID_CURSOR','Cursor inválido.');
+        $limit=filter_var($_GET['limit']??50,FILTER_VALIDATE_INT,['options'=>['min_range'=>1,'max_range'=>100]]);
+        if($limit===false)fail(400,'INVALID_LIMIT','Límite entre 1 y 100.');
+        $filters=['sector_id=?'];$filterArgs=[$s];
+        foreach(['from'=>'a.created_at>=?','to'=>'a.created_at<DATE_ADD(?,INTERVAL 1 DAY)'] as $name=>$clause) {
+            $date=$_GET[$name]??'';
+            if(!is_string($date)||($date!==''&&(!preg_match('/^\d{4}-\d{2}-\d{2}$/D',$date)||!checkdate((int)substr($date,5,2),(int)substr($date,8,2),(int)substr($date,0,4)))))fail(400,'INVALID_DATE','Fecha inválida.');
+            if($date!==''){$filters[]=$clause;$filterArgs[]=$name==='from'?$date.' 00:00:00.000':$date.' 00:00:00.000';}
+        }
+        if(isset($_GET['from'],$_GET['to'])&&$_GET['from']!==''&&$_GET['to']!==''&&$_GET['from']>$_GET['to'])fail(400,'INVALID_DATE_RANGE','La fecha inicial no puede ser posterior a la final.');
+        $actorId=$_GET['actorId']??'';
+        if($actorId!=='') {
+            if(!is_string($actorId)||!preg_match('/^[1-9]\d{0,19}$/D',$actorId))fail(400,'INVALID_ACTOR','Cuenta inválida.');
+            $filters[]='a.actor_id=?';$filterArgs[]=$actorId;
+        }
+        $action=$_GET['action']??'';
+        if($action!=='') {
+            if(!is_string($action)||!preg_match('/^[A-Z_]{1,64}$/D',$action))fail(400,'INVALID_ACTION','Acción inválida.');
+            $filters[]='a.action=?';$filterArgs[]=$action;
+        }
+        $filterSql=implode(' AND ',$filters);
+        $countFilters=array_map(fn($filter)=>str_starts_with($filter,'a.')?substr($filter,2):$filter,$filters);
+        $total=(int)query('SELECT COUNT(*) FROM audit_logs WHERE '.implode(' AND ',$countFilters),$filterArgs)->fetchColumn();
+        $args=[...$filterArgs,$cursor];
+        $rows=query('SELECT a.id,a.actor_id,u.username AS actor_name,a.action,a.resource,a.outcome,a.created_at,a.correlation_id
+            FROM audit_logs a LEFT JOIN users u ON u.id=a.actor_id WHERE '.$filterSql.' AND a.id>?
+            ORDER BY a.id LIMIT '.($limit+1),$args)->fetchAll();
+        $more=count($rows)>$limit;$rows=array_slice($rows,0,$limit);
+        foreach($rows as &$r) {
+            $r['id']=(string)$r['id'];$r['actor_id']=$r['actor_id']===null?null:(string)$r['actor_id'];
+            $r['created_at']=str_replace(' ','T',$r['created_at']).'Z';
+        }
+        reply(['items'=>$rows,'total'=>$total,'pageSize'=>$limit,'filters'=>['from'=>$_GET['from']??null,'to'=>$_GET['to']??null,'actorId'=>$actorId?:null,'action'=>$action?:null],
+            'timeSource'=>'SERVER_UTC','nextCursor'=>$more?(string)end($rows)['id']:null]);
     }
     if(($path==='/api/v1/events'||str_starts_with($path,'/api/v1/export/')) && $method==='GET') { require __DIR__.'/../src/history.php'; history($u,$path); }
     if($path==='/api/v1/manual-alert' && $method==='POST') {

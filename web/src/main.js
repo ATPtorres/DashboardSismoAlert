@@ -7,7 +7,7 @@ import {LocalMap} from './ui/map.js';
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const text=(id,value)=>$(id).textContent=value;
 const api=new Api();
-let user=null,snapshot=null,receivedAt=0,receiver=false,demo=null,demoAllowed=false,paused=false,pauseAt=0,timeline=new Timeline(),events=new EventStore(),configVersion=0,historyCursor='0',nextCursor=null,auditCursor='0',lastError='',previousGateway=null,nodeLocations=new Map(),nodeLocationVersion=0;
+let user=null,snapshot=null,receivedAt=0,receiver=false,demo=null,demoAllowed=false,paused=false,pauseAt=0,timeline=new Timeline(),events=new EventStore(),configVersion=0,historyCursor='0',nextCursor=null,auditCursor='0',auditNext=null,incidentCursor='',incidentNext=null,incidentUsers=[],incidentItems=[],incidentSelectedId=null,lastError='',previousGateway=null,nodeLocations=new Map(),nodeLocationVersion=0;
 let telemetryCursor='',commState=null,anomalyShown=false,anomalyNormalTicks=0;
 const dialogQueue=[];let dialogCurrent=null,dialogCountdown=null,dialogGeneration=0,dialogRestoreFocus=null,credentialRestoreFocus=null;
 const map=new LocalMap($('#map'),$('#map-message'),$('#map-attribution'));map.load();
@@ -33,7 +33,7 @@ function applyAuthGate(){
   return authed;
 }
 function empty(el,title,detail){const box=document.createElement('div');box.className='empty-events';const strong=document.createElement('strong');strong.textContent=title;box.append(strong,document.createTextNode(detail));el.replaceChildren(box);}
-function clearPrivate(){user=null;api.csrf=null;telemetryCursor='';commState=null;anomalyShown=false;anomalyNormalTicks=0;cancelDialogs();closeManualConfirmation();nodeLocations.clear();if(!demo){snapshot=null;receiver=false;timeline=new Timeline();events=new EventStore();renderEvents();}for(const id of ['#users-list','#history-results','#history-summary','#diagnostic-output','#audit-results','#published-notices'])$(id).replaceChildren();$('#config-form').reset();$('#node-location-form').reset();$('#node-location-node').replaceChildren();configVersion=0;nodeLocationVersion=0;updateAccount();}
+function clearPrivate(){user=null;api.csrf=null;telemetryCursor='';commState=null;anomalyShown=false;anomalyNormalTicks=0;incidentSelectedId=null;incidentUsers=[];incidentItems=[];cancelDialogs();closeManualConfirmation();nodeLocations.clear();if(!demo){snapshot=null;receiver=false;timeline=new Timeline();events=new EventStore();renderEvents();}for(const id of ['#users-list','#history-results','#history-summary','#diagnostic-output','#audit-results','#audit-summary','#incident-results','#incident-activity','#published-notices'])$(id).replaceChildren();$('#incident-detail').hidden=true;$('#config-form').reset();$('#node-location-form').reset();$('#node-location-node').replaceChildren();configVersion=0;nodeLocationVersion=0;updateAccount();}
 async function request(path,options){try{return await api.request(path,options)}catch(e){if(e.status===401){clearPrivate();applyAuthGate();if(location.hash.slice(2)!=='cuenta')location.hash='/cuenta';}throw e;}}
 function updateAccount(){
   $$('[data-admin]').forEach(el=>el.hidden=user?.role!=='ADMINISTRADOR');
@@ -293,16 +293,16 @@ function render(){
   if(manualActive){text('#alert-title','ALERTA GENERAL ACTIVA');text('#alert-detail','Activada por el administrador. Se registra en el historial y en la API pública de estado. Cerrar solo la oculta en esta pantalla.');}
   else if(events.active){text('#alert-title',state.detection==='ANOMALIA'?'Vibración anómala detectada':'Última anomalía · ya no se acredita vigencia');text('#alert-detail',`Nodo ${events.active.nodeId} · ${events.active.origin==='SIMULATED'?'SIMULADO':'REAL'}. Cerrar no controla el buzzer ni confirma recuperación.`);}
 }
-const titles={panel:'Vista general',eventos:'Avisos recientes',simulacion:'Simulación',cuenta:'Mi cuenta',diagnostico:'Diagnóstico',historial:'Historial',cuentas:'Cuentas',configuracion:'Configuración',auditoria:'Auditoría',ayuda:'Acerca del sistema'};
+const titles={panel:'Vista general',eventos:'Avisos recientes',simulacion:'Simulación',cuenta:'Mi cuenta',diagnostico:'Diagnóstico',incidentes:'Incidentes',historial:'Historial',cuentas:'Cuentas',configuracion:'Configuración',auditoria:'Auditoría',ayuda:'Acerca del sistema'};
 async function route(){
   let page=location.hash.slice(2)||'panel';if(!titles[page])page='panel';
   // Sin sesión solo existe la pantalla de login: nunca se renderiza monitoreo.
   if(!user){page='cuenta';$$('[data-view]').forEach(el=>el.hidden=el.dataset.view!=='cuenta');text('#page-title','Iniciar sesión');return;}
   if(page!=='panel'){cancelDialogs();closeManualConfirmation();}
-  if(['diagnostico','historial','cuentas','configuracion','auditoria'].includes(page)&&user?.role!=='ADMINISTRADOR'){page='cuenta';feedback('Acceso de administrador requerido.');}
+  if(['diagnostico','incidentes','historial','cuentas','configuracion','auditoria'].includes(page)&&user?.role!=='ADMINISTRADOR'){page='cuenta';feedback('Acceso de administrador requerido.');}
   if(page==='simulacion'&&!demoAllowed){page='panel';feedback('La simulación está desactivada en esta instalación.');location.hash='/panel';}
   $$('[data-view]').forEach(el=>el.hidden=el.dataset.view!==page);$$('[data-page]').forEach(el=>el.classList.toggle('active',el.dataset.page===page));text('#page-title',titles[page]);
-  try {if(page==='diagnostico'){const [info,live]=await Promise.all([request('/api/v1/info'),request('/api/v1/state')]);text('#diagnostic-output',JSON.stringify({api:info,gateway:live.gateway,nodes:live.nodes},null,2));}if(page==='cuentas')await loadUsers();if(page==='configuracion')await Promise.all([loadConfig(),loadNodeLocations()]);if(page==='historial')await loadHistory();if(page==='panel')render();}catch(e){feedback(e.message);}
+  try {if(page==='diagnostico'){const [info,live]=await Promise.all([request('/api/v1/info'),request('/api/v1/state')]);text('#diagnostic-output',JSON.stringify({api:info,gateway:live.gateway,nodes:live.nodes},null,2));}if(page==='incidentes'){incidentCursor='';await loadIncidents();}if(page==='cuentas')await loadUsers();if(page==='configuracion')await Promise.all([loadConfig(),loadNodeLocations()]);if(page==='historial')await loadHistory();if(page==='auditoria')await Promise.all([loadAuditActors(),loadAudit()]);if(page==='panel')render();}catch(e){feedback(e.message);}
 }
 function bind(id,event,handler){$(id).addEventListener(event,async e=>{try{await handler(e)}catch(error){feedback(error.message)}});}
 bind('#account-button','click',()=>location.hash='/cuenta');
@@ -363,6 +363,88 @@ function table(container,headers,rows){
   const wrap=document.createElement('div');wrap.className='table-scroll';const t=document.createElement('table'),head=document.createElement('thead'),tr=document.createElement('tr');
   headers.forEach(h=>{const th=document.createElement('th');th.textContent=h;th.scope='col';tr.append(th)});head.append(tr);t.append(head);const b=document.createElement('tbody');rows.forEach(row=>{const r=document.createElement('tr');row.forEach(v=>{const td=document.createElement('td');td.textContent=String(v??'—');r.append(td)});b.append(r)});t.append(b);wrap.append(t);container.replaceChildren(wrap);
 }
+const INCIDENT_LABELS={PENDING:'Pendiente',ACKNOWLEDGED:'Reconocido',IN_PROGRESS:'En revisión',RESOLVED:'Cerrado'};
+function renderIncidentList(items){
+  const list=$('#incident-results');
+  if(!items.length){empty(list,'No hay incidentes para estos filtros','Solo se listan anomalías persistidas, separadas por origen y sector.');return;}
+  const rows=items.map(item=>{
+    const row=document.createElement('article');row.className='incident-row'+(item.storageId===incidentSelectedId?' selected':'');
+    const copy=document.createElement('div'),title=document.createElement('strong'),meta=document.createElement('p'),badge=document.createElement('span'),button=document.createElement('button');
+    title.textContent=`Nodo ${item.nodeId} · ${item.eventId}`;
+    meta.textContent=`${formatDateTime(item.ingestedAt)} · ${item.origin==='SIMULATED'?'SIMULADO':'REAL'} · Responsable: ${item.assigneeName||'Sin asignar'}`;
+    badge.className='incident-status';badge.textContent=INCIDENT_LABELS[item.status]||item.status;
+    button.type='button';button.className='button secondary compact';button.textContent='Gestionar';button.addEventListener('click',()=>selectIncident(item).catch(error=>feedback(error.message)));
+    copy.append(title,meta);row.append(copy,badge,button);return row;
+  });
+  list.replaceChildren(...rows);
+}
+async function loadIncidentActivity(item){
+  const {items}=await request(`/api/v1/incidents/${encodeURIComponent(item.storageId)}/activity?${new URLSearchParams({sectorId:$('#incident-sector').value})}`);
+  if(incidentSelectedId!==item.storageId)return;
+  const timeline=$('#incident-activity');
+  if(!items.length){empty(timeline,'Sin actividad','El incidente todavía no tiene cambios registrados.');return;}
+  const actionLabels={INCIDENT_CREATED:'Anomalía recibida',STATUS_CHANGE:'Estado actualizado',ASSIGNMENT_CHANGE:'Responsable actualizado',NOTE:'Nota añadida',UPDATE:'Seguimiento actualizado'};
+  timeline.replaceChildren(...items.map(entry=>{
+    const row=document.createElement('div');row.className='incident-activity-row';
+    const heading=document.createElement('strong'),when=document.createElement('small'),detail=document.createElement('p');
+    heading.textContent=`${actionLabels[entry.action]||entry.action} · ${entry.actorName||'Cuenta'}`;
+    when.textContent=formatDateTime(entry.createdAt);
+    const details=[];
+    if(entry.previousStatus&&entry.previousStatus!==entry.status)details.push(`${INCIDENT_LABELS[entry.previousStatus]} → ${INCIDENT_LABELS[entry.status]}`);
+    else if(entry.action==='INCIDENT_CREATED')details.push(`Estado inicial: ${INCIDENT_LABELS[entry.status]}`);
+    if(entry.previousAssigneeId!==entry.assigneeId)details.push(`Responsable: ${entry.assigneeName||'Sin asignar'}`);
+    if(entry.note)details.push(entry.note);
+    detail.textContent=details.join(' · ')||'Sin cambios adicionales.';
+    row.append(heading,when,detail);return row;
+  }));
+}
+async function selectIncident(item){
+  incidentSelectedId=item.storageId;
+  $('#incident-detail').hidden=false;
+  text('#incident-title',`Anomalía · Nodo ${item.nodeId}`);
+  text('#incident-meta',`Registro ${item.storageId} · ${formatDateTime(item.ingestedAt)} · ${item.origin==='SIMULATED'?'Simulado':'Real'} · ${item.freshness==='CURRENT'?'vigente al recibir':'vigencia desconocida / histórico'} · cobertura no garantizada.`);
+  $('#incident-edit-status').value=item.status;
+  const assignee=$('#incident-assignee');
+  const eligible=incidentUsers.filter(candidate=>candidate.active&&candidate.sectors.includes($('#incident-sector').value));
+  const options=[Object.assign(document.createElement('option'),{value:'',textContent:'Sin asignar'}),...eligible.map(candidate=>Object.assign(document.createElement('option'),{value:candidate.id,textContent:`${candidate.username} · ${candidate.role}`}))];
+  if(item.assigneeId&&!eligible.some(candidate=>candidate.id===item.assigneeId))
+    options.push(Object.assign(document.createElement('option'),{value:item.assigneeId,textContent:`${item.assigneeName||'Responsable actual'} · ya no disponible`}));
+  assignee.replaceChildren(...options);assignee.value=item.assigneeId||'';
+  $('#incident-note').value='';
+  renderIncidentList(incidentItems);
+  await loadIncidentActivity(item);
+}
+async function loadIncidents(){
+  const sectorId=$('#incident-sector').value;
+  if(!sectorId){empty($('#incident-results'),'Sin sectores autorizados','No hay un sector disponible para consultar.');return;}
+  const params=new URLSearchParams({sectorId,origin:$('#incident-origin').value,status:$('#incident-status').value,cursor:incidentCursor,limit:'20'});
+  const [data,users]=await Promise.all([request('/api/v1/incidents?'+params),request('/api/v1/users')]);
+  incidentUsers=users.users;
+  incidentNext=data.nextCursor;
+  $('#incident-next').hidden=!incidentNext;
+  $('#incident-summary').dataset.total=String(data.total);
+  text('#incident-summary',`${data.total} incidente(s) · página de ${data.items.length} · origen ${data.origin}. La cobertura histórica no está garantizada.`);
+  incidentItems=data.items;
+  renderIncidentList(data.items);
+  const selected=data.items.find(item=>item.storageId===incidentSelectedId);
+  if(selected)await selectIncident(selected);
+  else {incidentSelectedId=null;$('#incident-detail').hidden=true;}
+}
+bind('#incident-load','click',async()=>{incidentCursor='';incidentSelectedId=null;await loadIncidents()});
+for(const id of ['#incident-sector','#incident-origin','#incident-status'])bind(id,'change',async()=>{incidentCursor='';incidentSelectedId=null;await loadIncidents()});
+bind('#incident-next','click',async()=>{incidentCursor=incidentNext;await loadIncidents()});
+bind('#incident-save','click',async()=>{
+  if(!incidentSelectedId)throw new Error('Selecciona un incidente antes de guardar.');
+  const note=$('#incident-note').value.trim(),body={status:$('#incident-edit-status').value,assigneeId:$('#incident-assignee').value||null};
+  if(note)body.note=note;
+  const button=$('#incident-save');button.disabled=true;
+  try{
+    const result=await request(`/api/v1/incidents/${encodeURIComponent(incidentSelectedId)}`,{method:'PATCH',body});
+    $('#incident-note').value='';
+    await loadIncidents();
+    feedback(result.unchanged?'No había cambios nuevos que guardar.':'Seguimiento del incidente guardado y auditado.',false);
+  }finally{button.disabled=false;}
+});
 function historyQuery(){return new URLSearchParams({sectorId:$('#history-sector').value,origin:$('#history-origin').value,type:$('#history-type').value,from:$('#history-from').value,to:$('#history-to').value,cursor:historyCursor,limit:'20'});}
 async function loadHistory(){
   const data=await request('/api/v1/events?'+historyQuery());
@@ -381,12 +463,41 @@ for(const id of ['#history-type','#history-from','#history-to','#history-origin'
 for(const format of ['csv','json'])bind('#export-'+format,'click',async()=>{const response=await fetch(api.url(`/api/v1/export/events.${format}?${historyQuery()}`),{credentials:'same-origin',cache:'no-store'});if(!response.ok){const r=await response.json();throw new Error(r.error.message)}const url=URL.createObjectURL(await response.blob()),a=document.createElement('a');a.href=url;a.download=`sismoalert-${$('#history-origin').value.toLowerCase()}-events.${format}`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
 async function loadUsers(){
   const {users}=await request('/api/v1/users');const list=$('#users-list');list.replaceChildren();
-  for(const u of users){const row=document.createElement('div');row.className='account-row';const name=document.createElement('strong');name.textContent=u.username;const state=document.createElement('small');state.textContent=`${u.active?'Activa':'Desactivada'} · ${u.sectors.join(', ')}`;const controls=document.createElement('div');controls.className='toolbar';const role=document.createElement('select');role.setAttribute('aria-label',`Rol de ${u.username}`);for(const r of ['USUARIO','ADMINISTRADOR']){const o=document.createElement('option');o.value=r;o.textContent=r;role.append(o)}role.value=u.role;
+  for(const u of users){const row=document.createElement('div');row.className='account-row';const name=document.createElement('strong');name.textContent=u.username;const state=document.createElement('small');state.textContent=`${u.active?'Activa':'Desactivada'} · ${u.sectors.join(', ')}`;const activity=document.createElement('small');activity.textContent=`Último acceso: ${u.last_login_at?formatDateTime(u.last_login_at):'Nunca'} · Sesiones activas: ${u.active_sessions}`;const controls=document.createElement('div');controls.className='toolbar';const role=document.createElement('select');role.setAttribute('aria-label',`Rol de ${u.username}`);for(const r of ['USUARIO','ADMINISTRADOR']){const o=document.createElement('option');o.value=r;o.textContent=r;role.append(o)}role.value=u.role;
     const scope=document.createElement('select');scope.multiple=true;scope.setAttribute('aria-label',`Sectores de ${u.username}`);for(const s of user.sectors){const o=document.createElement('option');o.value=s;o.textContent=s;o.selected=u.sectors.includes(s);scope.append(o)}
-    for(const [label,body] of [['Guardar permisos',()=>({role:role.value,sectors:[...scope.selectedOptions].map(o=>o.value)})],[u.active?'Desactivar':'Activar',()=>({active:!u.active})]]){const button=document.createElement('button');button.className='button secondary';button.textContent=label;button.addEventListener('click',async()=>{try{await request(`/api/v1/users/${u.id}`,{method:'PATCH',body:body()});if(u.id===user?.id){clearPrivate();location.hash='/cuenta';}else await loadUsers();feedback('Cuenta actualizada; sesiones revocadas.',false);}catch(e){feedback(e.message)}});controls.append(button)}row.append(name,state,role,scope,controls);list.append(row);
+    for(const [label,body] of [['Guardar permisos',()=>({role:role.value,sectors:[...scope.selectedOptions].map(o=>o.value)})],[u.active?'Desactivar':'Activar',()=>({active:!u.active})]]){const button=document.createElement('button');button.className='button secondary';button.textContent=label;button.addEventListener('click',async()=>{try{await request(`/api/v1/users/${u.id}`,{method:'PATCH',body:body()});if(u.id===user?.id){clearPrivate();location.hash='/cuenta';}else await loadUsers();feedback('Cuenta actualizada; sesiones revocadas.',false);}catch(e){feedback(e.message)}});controls.append(button)}
+    const revoke=document.createElement('button');revoke.className='button secondary';revoke.textContent='Revocar sesiones';revoke.disabled=u.active_sessions===0;revoke.addEventListener('click',async()=>{
+      if(!window.confirm(`¿Revocar todas las sesiones de ${u.username}?${u.id===user?.id?' Esta sesión también terminará.':''}`))return;
+      try{
+        const result=await request(`/api/v1/users/${u.id}/sessions`,{method:'DELETE'});
+        if(result.selfRevoked){clearPrivate();applyAuthGate();location.hash='/cuenta';feedback('Todas las sesiones de la cuenta fueron revocadas.',false);}
+        else {await loadUsers();feedback(`${result.revoked} sesión(es) revocadas.`,false);}
+      }catch(e){feedback(e.message);}
+    });controls.append(revoke);
+    row.append(name,state,activity,role,scope,controls);list.append(row);
   }
+  return users;
 }
 bind('#create-user','submit',async e=>{e.preventDefault();const form=new FormData(e.target);await request('/api/v1/users',{method:'POST',body:{username:form.get('username'),password:form.get('password'),role:form.get('role'),sectors:form.getAll('sectors')}});e.target.reset();await loadUsers();feedback('Cuenta creada.',false)});
+async function loadAuditActors(){
+  const {users}=await request('/api/v1/users'),select=$('#audit-actor'),previous=select.value;
+  select.replaceChildren(new Option('Todas',''),...users.map(account=>new Option(account.username,account.id)));
+  if(users.some(account=>account.id===previous))select.value=previous;
+}
+function auditQuery(){
+  return new URLSearchParams({sectorId:$('#audit-sector').value,actorId:$('#audit-actor').value,action:$('#audit-action').value.trim().toUpperCase(),
+    from:$('#audit-from').value,to:$('#audit-to').value,cursor:auditCursor,limit:'50'});
+}
+async function loadAudit(){
+  const r=await request('/api/v1/audit?'+auditQuery());auditNext=r.nextCursor;$('#audit-next').hidden=!auditNext;
+  text('#audit-summary',`${r.total} acción(es) coinciden · página de ${r.items.length}. Fechas en UTC del servidor.`);
+  table($('#audit-results'),['ID','CUENTA','ACCIÓN','RECURSO','RESULTADO','FECHA UTC'],r.items.map(i=>[
+    i.id,i.actor_name||'Sistema',i.action,i.resource,i.outcome,new Intl.DateTimeFormat('es-BO',{dateStyle:'short',timeStyle:'medium',timeZone:'UTC'}).format(new Date(i.created_at))
+  ]));
+}
+bind('#audit-load','click',async()=>{auditCursor='0';await loadAudit()});
+bind('#audit-next','click',async()=>{auditCursor=auditNext;await loadAudit()});
+for(const id of ['#audit-sector','#audit-actor','#audit-action','#audit-from','#audit-to'])bind(id,'change',async()=>{auditCursor='0';await loadAudit()});
 async function loadConfig(){const r=await request('/api/v1/config?'+new URLSearchParams({sectorId:$('#config-sector').value}));configVersion=r.version;$('#config-form textarea').value=r.desired.notice;text('#config-version',`Versión ${r.version} · no aplicada al hardware`);}
 bind('#config-sector','change',loadConfig);bind('#config-form','submit',async e=>{e.preventDefault();await request('/api/v1/config',{method:'PATCH',body:{sectorId:$('#config-sector').value,expectedVersion:configVersion,notice:e.target.elements.notice.value}});await loadConfig();feedback('Aviso publicado para las cuentas autorizadas del sector.',false)});
 function fillNodeLocation(){
@@ -420,9 +531,6 @@ bind('#node-location-form','submit',async e=>{
   }});
   await loadNodeLocations();feedback(`Ubicación guardada en versión ${result.version}; no aplicada al hardware.`,false);
 });
-let auditNext=null;
-async function loadAudit(){const r=await request('/api/v1/audit?'+new URLSearchParams({sectorId:$('#audit-sector').value,cursor:auditCursor}));auditNext=r.nextCursor;$('#audit-next').hidden=!auditNext;table($('#audit-results'),['ID','ACCIÓN','RECURSO','RESULTADO','FECHA UTC'],r.items.map(i=>[i.id,i.action,i.resource,i.outcome,i.created_at]));}
-bind('#audit-load','click',async()=>{auditCursor='0';await loadAudit()});bind('#audit-next','click',async()=>{auditCursor=auditNext;await loadAudit()});
 window.addEventListener('hashchange',route);window.addEventListener('resize',()=>{render();map.draw()});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){receiver=false;timeline.gap(performance.now());render();}});
 async function boot(){try{const r=await api.request('/api/v1/me');user=r.user;api.csrf=r.csrfToken;}catch{}const authed=applyAuthGate();updateAccount();renderEvents();await route();if(authed)poller.start();setInterval(render,500);}

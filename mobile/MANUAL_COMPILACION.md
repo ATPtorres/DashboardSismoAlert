@@ -275,6 +275,11 @@ flutter build appbundle --release --dart-define=API_BASE_URL=https://...
 - **Consulta `GET /api/public/status` cada 5 segundos** (timeout 4 s), al volver
   a primer plano y al abrir una notificación. Es la fuente autoritativa y el
   respaldo permanente.
+- **Vigencia:** la API informa fuente, hora de recepción, edad de muestra y
+  umbral de caducidad. La app distingue telemetría reciente de antigua; una
+  desconexión conserva el último estado conocido con una advertencia, nunca
+  como confirmación actual. Una alerta manual se etiqueta con su propia hora,
+  no con la edad del sensor. `NORMAL` no certifica que el edificio sea seguro.
 - **WebSocket de primer plano:** actualiza la UI entre sondeos. Se cierra al
   pasar a segundo plano y reintenta con backoff de 1 s a 30 s. Si falla, el
   sondeo sigue operando.
@@ -291,8 +296,8 @@ flutter build appbundle --release --dart-define=API_BASE_URL=https://...
   - `SIN_ENLACE` → gris `#6B7280` · "Sin comunicación con el sistema."
   - Además se toleran `REFERENCIA` (calibrando) y `ERROR_SENSOR` (sensor no
     disponible), y cualquier valor desconocido se muestra como "DESCONOCIDO".
-  - El backend actual reporta la alerta manual como `ALERTA` (rojo); la app ya
-    soporta `ALERTA_MANUAL` (naranja) si el backend lo devuelve en el futuro.
+  - El backend representa la alerta manual como `ALERTA` con `source=MANUAL`;
+    la app la muestra en naranja y usa su hora de registro, no la edad del sensor.
 - **Alarma** (solo `ALERTA` y `ALERTA_MANUAL`):
   - Pantalla completa del color del estado con texto grande e icono pulsante.
   - Sonido local en bucle (`assets/audio/alarm.wav`), sin Internet.
@@ -309,6 +314,16 @@ flutter build appbundle --release --dart-define=API_BASE_URL=https://...
   datos móviles, y abre `http://192.168.4.1/?v=3` desde el aviso. El Wi-Fi debe
   permanecer encendido para llegar al ESP32; si Android lo indica, mantén la
   conexión a la red aunque no tenga Internet.
+- **Plan offline y simulacro:** en `Evacuar`, configura localmente número de
+  emergencias, contacto, descripción textual de ubicación y punto de encuentro.
+  Los botones abren el marcador o un borrador de mensaje revisable; no llaman
+  directamente, no envían SMS automáticamente y no solicitan GPS. El simulacro
+  es una secuencia local y no activa sonido, vibración, push ni llamadas.
+- **Pruebas y accesibilidad:** `Info` permite solicitar un push de prueba a esta
+  instalación y probar localmente sonido/vibración/notificación por 5 s; son
+  pruebas distintas y ninguna cambia el estado real. La recepción FCM se
+  confirma al llegar a la app, no solo al encolarse. El interruptor `Texto
+  grande` aumenta el mínimo de escala en toda la app.
 - **Almacenamiento local**: último estado, última actualización y última alerta
   (SharedPreferences), además del UUID anónimo de instalación y el cursor de
   push. El token FCM no se guarda en claro.
@@ -395,6 +410,10 @@ para `flutter_local_notifications`.
    push y permite cambiar el servidor.
 10. El APK release instala y funciona en un dispositivo real con HTTPS válido.
 11. `flutter analyze` y `flutter test` pasan en el entorno con SDK instalado.
+12. El plan personal continúa disponible sin red; llamadas abren el marcador y
+    los mensajes requieren revisión/envío explícito.
+13. El push de prueba solo llega a la instalación solicitante y no dispara la
+    alarma; el test local dura 5 s y el simulacro no usa canales de alerta.
 
 ---
 

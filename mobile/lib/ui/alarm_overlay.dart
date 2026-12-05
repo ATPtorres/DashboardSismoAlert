@@ -11,12 +11,16 @@ class AlarmOverlay extends StatefulWidget {
     super.key,
     required this.state,
     required this.lastUpdate,
+    required this.online,
+    required this.freshnessLabel,
     required this.onEvacuate,
     required this.onSilence,
   });
 
   final SystemState state;
   final DateTime? lastUpdate;
+  final bool online;
+  final String freshnessLabel;
   final VoidCallback onEvacuate;
   final VoidCallback onSilence;
 
@@ -83,7 +87,7 @@ class _AlarmOverlayState extends State<AlarmOverlay>
                               ),
                               const SizedBox(width: 7),
                               const Text(
-                                'ALERTA ACTIVA',
+                                online ? 'ALERTA RECIBIDA' : 'ÚLTIMA ALERTA CONOCIDA · SIN CONEXIÓN',
                                 style: TextStyle(
                                   fontSize: 11,
                                   fontWeight: FontWeight.w800,
@@ -139,7 +143,8 @@ class _AlarmOverlayState extends State<AlarmOverlay>
                         ),
                         const SizedBox(height: 12),
                         Text(
-                          'Última actualización: ${formatTime(widget.lastUpdate)}',
+                          '${widget.freshnessLabel}\nÚltimo contacto con servidor: ${formatTime(widget.lastUpdate)}',
+                          textAlign: TextAlign.center,
                           style: TextStyle(
                             fontSize: 13,
                             color: Colors.white.withOpacity(0.8),

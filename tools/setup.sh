@@ -55,6 +55,10 @@ fi
 if ! docker compose exec -T -u root db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -N -uroot "$MYSQL_DATABASE" -e "SELECT version FROM schema_migrations WHERE version=6"' | grep -q '^6$'; then
   docker compose exec -T -u root db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot "$MYSQL_DATABASE"' < backend/migrations/006.sql
 fi
+# 007: incident workflow and account activity for the administrator console.
+if ! docker compose exec -T -u root db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -N -uroot "$MYSQL_DATABASE" -e "SELECT version FROM schema_migrations WHERE version=7"' | grep -q '^7$'; then
+  docker compose exec -T -u root db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot "$MYSQL_DATABASE"' < backend/migrations/007.sql
+fi
 # The runtime account has DML only; migrations use the distinct local root operator.
 docker compose exec -T -u root db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot' <<'SQL'
 REVOKE ALL PRIVILEGES ON sismoalert.* FROM 'sismoapp'@'%';

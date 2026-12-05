@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:audioplayers/audioplayers.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
@@ -11,6 +13,7 @@ abstract class AlarmRunner {
   bool get isRunning;
   Future<void> start(SystemState state);
   Future<void> stop();
+  Future<void> runSelfTest();
 }
 
 /// Coordina sonido local en bucle, vibración intensa, pantalla encendida y la
@@ -23,11 +26,19 @@ class AlarmService implements AlarmRunner {
   final VibrationChannel _vibration = VibrationChannel();
 
   bool _running = false;
+  bool _selfTest = false;
+  Timer? _testTimer;
   @override
   bool get isRunning => _running;
 
   @override
   Future<void> start(SystemState state) async {
+    if (_selfTest) {
+      _testTimer?.cancel();
+      _testTimer = null;
+      _selfTest = false;
+      _running = false;
+    }
     if (_running) {
       await _safe(() => _notifications.showAlarm(title: _title(state), body: state.message));
       return;
@@ -45,6 +56,9 @@ class AlarmService implements AlarmRunner {
 
   @override
   Future<void> stop() async {
+    _testTimer?.cancel();
+    _testTimer = null;
+    _selfTest = false;
     _running = false;
     await _safe(_player.stop);
     await _safe(_vibration.stop);
@@ -52,7 +66,28 @@ class AlarmService implements AlarmRunner {
     await _safe(_notifications.cancelAlarm);
   }
 
+  Future<void> runSelfTest() async {
+    if (_running) throw StateError('La alarma ya está en ejecución.');
+    _running = true;
+    _selfTest = true;
+    try {
+      await _player.setReleaseMode(ReleaseMode.loop);
+      await _player.setVolume(1.0);
+      await _player.play(AssetSource('audio/alarm.wav'));
+      await _vibration.start();
+      await WakelockPlus.enable();
+      await _notifications.showAlarmTest();
+      _testTimer = Timer(const Duration(seconds: 5), () {
+        unawaited(stop());
+      });
+    } catch (_) {
+      await stop();
+      rethrow;
+    }
+  }
+
   Future<void> dispose() async {
+    await stop();
     await _safe(_player.dispose);
   }
 

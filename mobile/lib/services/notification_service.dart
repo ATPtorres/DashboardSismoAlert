@@ -67,6 +67,29 @@ class NotificationService {
     );
   }
 
+  Future<void> showAlarmTest() async {
+    const androidDetails = AndroidNotificationDetails(
+      alarmChannelId,
+      'Alarma sísmica',
+      channelDescription: 'Prueba local de sonido y vibración.',
+      importance: Importance.max,
+      priority: Priority.max,
+      category: AndroidNotificationCategory.alarm,
+      fullScreenIntent: false,
+      ongoing: false,
+      autoCancel: true,
+      playSound: true,
+      enableVibration: true,
+      visibility: NotificationVisibility.public,
+    );
+    await _plugin.show(
+      alarmNotificationId,
+      'PRUEBA DE ALARMA',
+      'Simulacro local del teléfono. No es una alerta real.',
+      const NotificationDetails(android: androidDetails),
+    );
+  }
+
   Future<void> cancelAlarm() async {
     await _plugin.cancel(alarmNotificationId);
   }

@@ -5,9 +5,10 @@ Mismo origen HTTPS. APP_ORIGIN define Host y Origin exactos. Sin CORS abierto. J
 ## Acceso humano
 
 - `GET /api/v1/public/state`: resumen público sin lecturas privadas, disponibilidad de API/BD y demoEnabled. No expone coordenadas ni diagnóstico.
-- `GET /api/public/status`: estado operativo agregado para futuros integradores (`NORMAL`, `ALERTA`, `REFERENCIA`, `ERROR_SENSOR`, `SIN_ENLACE` o `DESCONOCIDO`). Un estado no reconocido se devuelve como `DESCONOCIDO`, nunca como `NORMAL`; `ALERTA` también representa la alerta general manual. Sin cookies, sin sector, sin coordenadas y sin datos de nodo; pensado para un lector externo local, no para sustituir `/api/v1/state`.
+- `GET /api/public/status`: estado operativo agregado (`NORMAL`, `ALERTA`, `REFERENCIA`, `ERROR_SENSOR`, `SIN_ENLACE` o `DESCONOCIDO`) más `source` (`TELEMETRY`, `MANUAL` o `UNKNOWN`), `receivedAtUtc`, `ageMs`, `linkState` y `staleAfterMs`. `receivedAtUtc` corresponde a la muestra cuando la fuente es `TELEMETRY` y a la actualización administrativa cuando es `MANUAL`; `ageMs` y `linkState` siempre describen la telemetría subyacente, no la vigencia de la alerta manual. Un estado no reconocido se devuelve como `DESCONOCIDO`, nunca como `NORMAL`; `ALERTA` también representa la alerta general manual. Sin cookies, sin sector, sin coordenadas y sin datos de nodo. El consumidor debe tratar datos antiguos o una pérdida de conexión como estado no confirmado.
 - `POST /api/public/push/token`: registro anónimo de instalación/token FCM. Cuerpo `{installationId,token,platform,appVersion}`; UUID v4, límites por IP/instalación y tope global. El token se guarda cifrado AES-256-GCM y solo se indexa su SHA-256. Responde `{"registered":true}`. No guarda usuario, sector ni ubicación.
 - `POST /api/public/push/token/revoke`: `{installationId,token}`; borra el token y sus entregas pendientes. Idempotente; responde `{"revoked":true}`.
+- `POST /api/public/push/test`: `{installationId}`; encola una notificación de prueba dirigida solo a esa instalación. Responde HTTP 202 con `testId`; el mensaje está marcado como prueba y no modifica el estado autoritativo. Límites por IP e instalación; requiere un token registrado y FCM configurado.
 - WebSocket `WSS /ws` (servicio separado `ws/`): solo primer plano, mensajes `{type:"status",estado,receivedAt}` o `{type:"status-unavailable",receivedAt}`. No sustituye el sondeo. Ver [push y WebSocket](push-websocket.md).
 - `POST /api/v1/session`: `{username,password}`. Origin requerido, HTTPS, máximo diez intentos por IP/5 min. Devuelve user y csrfToken. Cookie `__Host-sismo_session`, Secure, HttpOnly, SameSite=Strict, 8 horas; DB solo conserva SHA-256 del token criptográfico aleatorio de 256 bits.
 - `GET /api/v1/me`: cuenta efectiva y csrfToken. `DELETE /api/v1/session`: revoca la sesión.
@@ -21,23 +22,29 @@ Todas las mutaciones humanas requieren Origin; salvo login, también cookie vál
 | Ruta | Entrada / resultado |
 | --- | --- |
 | GET `/api/v1/info` | Capacidades del software; receptor SismoAlert Integral V3 integrado mediante recolector XAMPP; sin comandos de hardware |
-| GET `/api/v1/users` | Hasta 500 cuentas cuyo alcance está íntegramente incluido en el del actor |
+| GET `/api/v1/users` | Hasta 500 cuentas cuyo alcance está íntegramente incluido en el del actor; incluye último acceso y cantidad de sesiones activas |
 | POST `/api/v1/users` | username, password, role, sectors[]; sin registro abierto |
 | PATCH `/api/v1/users/{id}` | role, active booleano, sectors[]; sin sectores ajenos; mutex transaccional para último administrador |
+| DELETE `/api/v1/users/{id}/sessions` | Revoca todas las sesiones vigentes de una cuenta dentro del alcance del administrador; la auto-revocación también termina la sesión actual |
+| GET `/api/v1/incidents?sectorId=S01&origin=REAL&status=PENDING&cursor=&limit=20` | Anomalías persistidas no simuladas como simulacros; filtro opcional por origen/estado, orden reciente y páginas de hasta 50. Los incidentes sin cambios tienen estado PENDING |
+| GET `/api/v1/incidents/{storageId}/activity?sectorId=S01` | Cronología de recepción y cambios de estado, responsable y notas |
+| PATCH `/api/v1/incidents/{storageId}` | `{status?,assigneeId?,note?}`; estados PENDING, ACKNOWLEDGED, IN_PROGRESS, RESOLVED. Responsable debe ser una cuenta activa del sector. Cada cambio queda en actividad y auditoría |
 | GET `/api/v1/config?sectorId=S01` | version, desired.notice, appliedToHardware=false |
 | PATCH `/api/v1/config` | sectorId, expectedVersion, notice (≤1000 bytes); conflicto 409, histórico atómico |
 | GET `/api/v1/node-locations?sectorId=S01` | Hasta 100 nodos REAL dentro del sector; ubicación/version actual o null |
 | PATCH `/api/v1/node-locations` | sectorId, gatewayId, nodeId, expectedVersion, latitude, longitude, radiusM opcional/null, physicalInstallationVerified booleano; identifica el nodo por gateway+nodo y crea versión auditada. Siempre `appliedToHardware=false` |
 | GET `/api/v1/events?sectorId=S01&origin=REAL&type=ANOMALIA&from=2026-01-01&to=2026-01-31&cursor=0&limit=20` | Filtros opcionales por tipo y fecha de ingesta (inclusive); máximo 50, total, nextCursor, lastCursor y cursorDiscontinuity |
 | GET `/api/v1/export/events.csv` o `.json` | Mismos filtros/paginación; exporta una página, no todo el histórico |
-| GET `/api/v1/audit?sectorId=S01&cursor=0` | Páginas de 50 acciones autorizadas con tiempo SERVER_UTC |
+| GET `/api/v1/audit?sectorId=S01&actorId=1&action=LOGIN&from=2026-01-01&to=2026-01-31&cursor=0&limit=50` | Filtros opcionales por cuenta, acción y fechas UTC inclusivas; páginas de hasta 100 acciones con cuenta, recurso y tiempo SERVER_UTC |
 | POST `/api/v1/manual-alert` | Solo ADMINISTRADOR con CSRF y sector autorizado. Acción manual: `{action,sectorId,mode:"MANUAL",currentPassword}`; exige contraseña actual. Timeout web: `{action:"ACTIVAR",sectorId,mode:"AUTOMATIC",nodeId,eventStorageId,eventId}`; no recibe contraseña y solo se acepta si ese evento REAL sigue siendo la última transición de detección y la última muestra (≤2,5 s) sigue en ALERTA con enlace/sensor disponibles. Transiciones serializadas por sector e idempotentes |
 | `/api/v1/commands...` | 501 CAPABILITY_UNAVAILABLE tras comprobar permisos |
 | GET `/api/estado` | 501 LEGACY_UNAVAILABLE, no se inventan campos ni se filtra diagnóstico |
 
 Roles: USUARIO y ADMINISTRADOR. Un administrador solo gestiona cuentas cuyo alcance completo está dentro del suyo; tampoco puede asignar sectores adicionales. Configuración es un aviso informativo, no parámetros de calibración ni una orden de evacuación.
 
-La migración `006.sql` crea `node_location_versions`. El valor administrativo se muestra a usuarios del sector autorizado, se guarda por versión con actor y auditoría, y no cambia el firmware, NVS ni coordenadas emitidas por el receptor. La vista pública `/api/v1/public/state` y `/api/public/status` no exponen estas coordenadas.
+La migración `006.sql` crea `node_location_versions`; `007.sql` añade seguimiento de incidentes y la fecha del último acceso. El valor administrativo de ubicación se muestra a usuarios del sector autorizado, se guarda por versión con actor y auditoría, y no cambia el firmware, NVS ni coordenadas emitidas por el receptor. La vista pública `/api/v1/public/state` y `/api/public/status` no exponen estas coordenadas.
+
+El seguimiento de incidentes se limita a anomalías persistidas. Las notas son texto plano de hasta 2000 bytes. El ACK de un operador es distinto del ACK ESP-NOW y no acredita que el buzzer actuó, que alguien recibió un push ni que el edificio esté seguro. Los registros son auditables; la cobertura de eventos de origen sigue siendo `NOT_GUARANTEED`.
 
 CSV neutraliza fórmulas en texto y conserva negativos numéricos; incluye origen, simulacro, bootId, secuencia, tiempo, coordenadas/unidades, perfil y advertencia de cobertura parcial. JSON conserva snapshot y calidad de tiempo. La página siguiente se solicita con nextCursor; CSV lo devuelve en X-Next-Cursor. Filtros type/from/to se aplican también a exportaciones. Las fechas from/to son días UTC inclusivos y consultan ingested_at (UTC del servidor), no el instante físico del movimiento. Si un cursor desapareció por retención, cursorDiscontinuity=true. No se promete registro completo del sensor.
 

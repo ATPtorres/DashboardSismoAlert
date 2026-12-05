@@ -112,7 +112,17 @@ transición. Las entregas referencian `device_tokens.id`, no el hash mutable.
   pendientes.
 - Es idempotente y responde `{"revoked":true}`.
 
-Ambos endpoints son anónimos y requieren `Content-Type: application/json` y el
+`POST /api/public/push/test` acepta solo `{ "installationId": "UUID-v4" }`.
+La instalación debe tener un token activo. Encola un mensaje con
+`source=DEVICE_TEST`, estado informativo `NORMAL` y `test=1`/`testId` en el
+payload; no modifica `push_state` ni el estado público. Solo crea una entrega
+para ese token, limita cada instalación a una solicitud por minuto y cada IP a
+diez por diez minutos, y devuelve HTTP 202 con `testId`. El mensaje usa el canal
+informativo (sin vibración de alerta) y no activa la alarma real de la app. La
+recepción en la app confirma que el mensaje llegó; no garantiza que el sistema
+operativo haya mostrado un banner ni que otras instalaciones reciban alertas.
+
+Estos endpoints son anónimos y requieren `Content-Type: application/json` y el
 `Origin` exacto de `APP_ORIGIN`, como el resto de mutaciones. No aceptan datos
 de usuario, sector, ubicación ni diagnóstico.
 

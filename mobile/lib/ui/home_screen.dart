@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../config.dart';
 import '../controller/status_controller.dart';
+import '../services/accessibility_settings.dart';
 import '../services/backup_access.dart';
 import '../theme.dart';
 import 'alarm_overlay.dart';
@@ -11,9 +12,14 @@ import 'info_view.dart';
 import 'status_view.dart';
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key, required this.controller});
+  const HomeScreen({
+    super.key,
+    required this.controller,
+    required this.accessibility,
+  });
 
   final StatusController controller;
+  final AccessibilitySettings accessibility;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -223,7 +229,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 children: [
                   StatusView(controller: controller),
                   const EvacuationView(),
-                  InfoView(controller: controller),
+                  InfoView(controller: controller, accessibility: widget.accessibility),
                 ],
               ),
               bottomNavigationBar: showAlarm
@@ -265,6 +271,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 child: AlarmOverlay(
                   state: alarmState,
                   lastUpdate: controller.lastUpdate,
+                  online: controller.online,
+                  freshnessLabel: controller.statusFreshnessLabel,
                   onEvacuate: () {
                     Navigator.of(context).push(
                       MaterialPageRoute(

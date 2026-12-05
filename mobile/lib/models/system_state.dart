@@ -9,7 +9,7 @@ enum SystemState {
   normal(
     raw: 'NORMAL',
     label: 'NORMAL',
-    message: 'Todo opera con normalidad.',
+    message: 'El sistema reporta estado normal; no certifica condiciones del edificio.',
     color: Color(0xFF22C55E),
     icon: Icons.check_circle,
     triggersAlarm: false,

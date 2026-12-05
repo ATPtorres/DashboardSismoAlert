@@ -42,6 +42,7 @@ try {
   const operator='operator-'+randomBytes(4).toString('hex');
   await page.locator('#create-user [name=username]').fill(operator);await page.locator('#create-user [name=password]').fill(randomBytes(20).toString('hex'));await page.locator('#create-user [name=sectors]').selectOption('S01');await page.locator('#create-user button').click();
   await page.waitForFunction(name=>document.querySelector('#users-list').textContent.includes(name),operator);
+  assert.match(await page.locator('#users-list').textContent(),/Último acceso:.*Sesiones activas:/);
   await page.locator('[data-page="configuracion"]').click();await page.waitForFunction(()=>document.querySelector('#config-version').textContent.includes('Versión'));
   const xss='<img src=x onerror="window.xssRan=true"> Información de prueba';
   await page.locator('#config-form textarea').fill(xss);await page.locator('#config-form button').click();await page.waitForFunction(()=>document.querySelector('#feedback').textContent.includes('Aviso publicado'));
@@ -56,11 +57,24 @@ try {
   assert.match(await page.locator('#manual-alert-state').textContent(),/Sin alerta/);
   await page.locator('#manual-alert-on').click();await page.locator('#manual-confirm-form [name=currentPassword]').fill(password);await page.locator('#manual-confirm-form button[type=submit]').click();
   await page.waitForFunction(()=>document.querySelector('#manual-alert-state').textContent.includes('Alerta general ACTIVA'));
+  const operatorId=await page.evaluate(async name=>(await (await fetch('/api/v1/users')).json()).users.find(account=>account.username===name).id,operator);
+  await page.locator('[data-page="incidentes"]').click();await page.waitForSelector('#incident-results .incident-row');
+  await page.locator('#incident-results .incident-row button').first().click();
+  await page.locator('#incident-edit-status').selectOption('ACKNOWLEDGED');await page.locator('#incident-assignee').selectOption(operatorId);
+  await page.locator('#incident-note').fill('Revisar el sensor durante la próxima inspección.');
+  await page.locator('#incident-save').click();await page.waitForFunction(()=>document.querySelector('#feedback').textContent.includes('guardado y auditado'));
+  assert.match(await page.locator('#incident-activity').textContent(),/Revisar el sensor durante la próxima inspección/);
+  await page.locator('[data-page="auditoria"]').click();await page.waitForFunction(()=>document.querySelector('#audit-actor').options.length>1);
+  await page.locator('#audit-actor').selectOption({label:username});await page.locator('#audit-action').fill('INCIDENT_UPDATE');
+  const today=new Date().toISOString().slice(0,10);await page.locator('#audit-from').fill(today);await page.locator('#audit-to').fill(today);
+  await page.locator('#audit-load').click();await page.waitForSelector('#audit-results table');
+  assert.match(await page.locator('#audit-results').textContent(),/INCIDENT_UPDATE/);
+  await page.locator('[data-page="panel"]').click();
   await page.locator('#manual-alert-off').click();await page.locator('#manual-confirm-form [name=currentPassword]').fill(password);await page.locator('#manual-confirm-form button[type=submit]').click();
   await page.waitForFunction(()=>document.querySelector('#manual-alert-state').textContent.includes('Sin alerta manual activa'));
   await page.locator('[data-page="diagnostico"]').click();await page.waitForFunction(()=>document.querySelector('#diagnostic-output').textContent.includes('receiverIntegrated'));
   await page.locator('[data-page="historial"]').click();await page.locator('#history-origin').selectOption('SIMULATED');await page.locator('#history-load').click();await page.waitForSelector('#history-results table');
   await page.locator('#account-button').click();await page.locator('#logout').click();await page.waitForFunction(()=>document.querySelector('[data-page="cuentas"]').hidden);
   assert.deepEqual(failures,[]);assert.deepEqual(external,[]);
-  console.log('Browser passed: trusted TLS, 360/768/1440 px, no horizontal overflow, empty real state, opt-in demo, dedicated simulation navigation/start/stop, anomaly dedup/dismissal, sensor/link failure, mode isolation, protected navigation, admin login, account creation, versioned notice, stored-XSS rendering, protected history/diagnostics, logout, no external requests or JS errors.');
+  console.log('Browser passed: trusted TLS, 360/768/1440 px, no horizontal overflow, empty real state, opt-in demo, dedicated simulation navigation/start/stop, anomaly dedup/dismissal, sensor/link failure, mode isolation, protected navigation, admin login, account activity, incident assignment/status/timeline, filtered audit, account creation, versioned notice, stored-XSS rendering, protected history/diagnostics, logout, no external requests or JS errors.');
 } finally {await browser.close();}

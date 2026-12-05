@@ -113,6 +113,28 @@ function pushRevokeEndpoint(): never {
     reply(['revoked' => true]);
 }
 
+/** Enqueue a self-test for only the calling installation. */
+function pushTestEndpoint(): never {
+    $b=body();noExtra($b,['installationId']);
+    $installation=$b['installationId']??null;
+    if(!is_string($installation)||!preg_match('/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/iD',$installation))
+        fail(400,'INVALID_INSTALLATION','Identificador de instalación inválido.');
+    pushRateLimit('push-test-ip:'.pushClientIpHash(),10,600);
+    pushRateLimit('push-test-install:'.hash('sha256',strtolower($installation)),1,60);
+    if(!query('SELECT id FROM device_tokens WHERE installation_id=? AND revoked_at IS NULL',[$installation])->fetch())
+        fail(404,'PUSH_DEVICE_NOT_REGISTERED','Este dispositivo no tiene notificaciones registradas.');
+    if(!pushConfigured())fail(503,'PUSH_UNAVAILABLE','Las notificaciones push no están configuradas.');
+    $testId=bin2hex(random_bytes(32));
+    transaction(function()use($installation,$testId){
+        $device=query('SELECT id FROM device_tokens WHERE installation_id=? AND revoked_at IS NULL FOR UPDATE',[$installation])->fetch();
+        if(!$device)fail(404,'PUSH_DEVICE_NOT_REGISTERED','Este dispositivo no tiene notificaciones registradas.');
+        query('INSERT INTO push_outbox(transition_key,estado,title,body,source,`manual`) VALUES (?,?,?,?,?,0)',
+            [$testId,'NORMAL','PRUEBA DE NOTIFICACIONES','Prueba del dispositivo. No es una alerta real.','DEVICE_TEST']);
+        query('INSERT INTO push_deliveries(outbox_id,device_token_id) VALUES (?,?)',[db()->lastInsertId(),$device['id']]);
+    });
+    reply(['queued'=>true,'testId'=>$testId],202);
+}
+
 function pushCopy(string $estado, bool $manual = false): array {
     if ($estado === 'ALERTA') {
         return $manual
@@ -265,9 +287,7 @@ function classifyFcmResult(int $status, string $body): array {
     return ['ok' => $status === 200, 'http' => $status, 'code' => $code, 'invalid_token' => $invalid, 'permanent' => $permanent, 'retry' => $retry];
 }
 
-function fcmSendNotification(string $token, array $outbox): array {
-    $cfg = firebaseConfig();
-    $access = firebaseAccessToken();
+function fcmMessagePayload(string $token, array $outbox): array {
     $estado = (string) $outbox['estado'];
     $transition = (string) $outbox['transition_key'];
     $sequence = (string) ($outbox['outbox_id'] ?? $outbox['id'] ?? '');
@@ -282,14 +302,19 @@ function fcmSendNotification(string $token, array $outbox): array {
         'transitionAt' => $transitionAt,
         'manual' => !empty($outbox['manual']) ? '1' : '0',
     ];
+    $deviceTest = ($outbox['source'] ?? '') === 'DEVICE_TEST';
+    if ($deviceTest) {
+        $data['test'] = '1';
+        $data['testId'] = $transition;
+    }
     $androidNotification = [
-        'channel_id' => $estado === 'ALERTA' ? 'sismoalert_alarm_v1' : 'sismoalert_info_v1',
+        'channel_id' => !$deviceTest && $estado === 'ALERTA' ? 'sismoalert_alarm_v1' : 'sismoalert_info_v1',
         'icon' => 'ic_stat_sismo',
         'color' => '#0F172A',
         'tag' => $transition,
         'visibility' => 'PUBLIC',
-        'notification_priority' => $estado === 'ALERTA' ? 'PRIORITY_MAX' : 'PRIORITY_DEFAULT',
-        'default_vibrate_timings' => $estado === 'ALERTA',
+        'notification_priority' => !$deviceTest && $estado === 'ALERTA' ? 'PRIORITY_MAX' : 'PRIORITY_DEFAULT',
+        'default_vibrate_timings' => !$deviceTest && $estado === 'ALERTA',
     ];
     $android = [
         'priority' => 'HIGH',
@@ -298,8 +323,8 @@ function fcmSendNotification(string $token, array $outbox): array {
     ];
     // Collapsing is only safe for the return-to-normal notice. Every alert
     // transition must stay independently deliverable.
-    if ($estado !== 'ALERTA') $android['collapse_key'] = 'sismoalert_normal';
-    $payload = [
+    if (!$deviceTest && $estado !== 'ALERTA') $android['collapse_key'] = 'sismoalert_normal';
+    return [
         'message' => [
             'token' => $token,
             'notification' => ['title' => (string) $outbox['title'], 'body' => (string) $outbox['body']],
@@ -307,6 +332,12 @@ function fcmSendNotification(string $token, array $outbox): array {
             'android' => $android,
         ],
     ];
+}
+
+function fcmSendNotification(string $token, array $outbox): array {
+    $cfg = firebaseConfig();
+    $access = firebaseAccessToken();
+    $payload = fcmMessagePayload($token, $outbox);
     $base = rtrim((string) appSetting('FCM_BASE_URL', 'https://fcm.googleapis.com'), '/');
     $url = $base.'/v1/projects/'.rawurlencode($cfg['project']).'/messages:send';
     $response = pushHttpRequest($url, 'POST', ['Authorization: Bearer '.$access, 'Content-Type: application/json'], json_encode($payload, JSON_THROW_ON_ERROR));
@@ -338,7 +369,7 @@ function pushWorkerProcess(int $limit = 50, ?callable $sender = null): array {
         }
         if (!$claimedIds) return [];
         $marks = implode(',', array_fill(0, count($claimedIds), '?'));
-        return query('SELECT d.id,d.device_token_id,d.attempts,o.id AS outbox_id,o.estado,o.title,o.body,o.transition_key,o.`manual`,o.created_at,t.token_hash,t.token_cipher '
+        return query('SELECT d.id,d.device_token_id,d.attempts,o.id AS outbox_id,o.estado,o.title,o.body,o.transition_key,o.source,o.`manual`,o.created_at,t.token_hash,t.token_cipher '
             .'FROM push_deliveries d JOIN push_outbox o ON o.id=d.outbox_id JOIN device_tokens t ON t.id=d.device_token_id '
             .'WHERE d.id IN ('.$marks.')', $claimedIds)->fetchAll();
     });

@@ -3,6 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sismoalert_mobile/controller/status_controller.dart';
 import 'package:sismoalert_mobile/models/live_update.dart';
 import 'package:sismoalert_mobile/models/push_update.dart';
+import 'package:sismoalert_mobile/models/status_snapshot.dart';
 import 'package:sismoalert_mobile/models/system_state.dart';
 import 'package:sismoalert_mobile/services/alarm_service.dart';
 import 'package:sismoalert_mobile/services/api_client.dart';
@@ -13,17 +14,26 @@ class PollApi extends ApiClient {
 
   bool fail = true;
   SystemState state = SystemState.alert;
+  String source = 'TELEMETRY';
+  int ageMs = 200;
 
   @override
-  Future<SystemState> fetchStatus() async {
+  Future<StatusSnapshot> fetchStatusSnapshot() async {
     if (fail) throw ApiException('sin red');
-    return state;
+    return StatusSnapshot(
+      state: state,
+      source: source,
+      ageMs: ageMs,
+      linkState: 'CONNECTED',
+      receivedAtUtc: DateTime.now().toUtc().subtract(const Duration(seconds: 9)),
+    );
   }
 }
 
 class FakeAlarm implements AlarmRunner {
   final List<SystemState> started = [];
   int stopped = 0;
+  int selfTestRuns = 0;
 
   @override
   bool get isRunning => started.isNotEmpty && stopped == 0;
@@ -36,6 +46,11 @@ class FakeAlarm implements AlarmRunner {
   @override
   Future<void> stop() async {
     stopped++;
+  }
+
+  @override
+  Future<void> runSelfTest() async {
+    selfTestRuns++;
   }
 }
 
@@ -61,7 +76,71 @@ void main() {
     await controller.refresh();
     expect(controller.online, isTrue);
     expect(controller.displayState, SystemState.alert);
+    expect(controller.statusFreshnessLabel, contains('Muestra del sensor reciente'));
     expect(alarm.started, contains(SystemState.alert));
+
+    api.fail = true;
+    await controller.refresh();
+    expect(controller.statusFreshnessLabel, contains('no confirma la situación actual'));
+    controller.dispose();
+  });
+
+  test('manual alert freshness uses its own timestamp, not sensor age', () async {
+    final api = PollApi()
+      ..fail = false
+      ..source = 'MANUAL';
+    api.state = SystemState.alert;
+    final controller = StatusController(api: api, store: LocalStore(), alarm: FakeAlarm());
+    await controller.loadPersisted();
+    await controller.refresh();
+    expect(controller.displayState, SystemState.manualAlert);
+    expect(controller.statusFreshnessLabel, contains('Alerta manual registrada hace'));
+    expect(controller.statusFreshnessLabel, isNot(contains('última muestra hace')));
+    controller.dispose();
+  });
+
+  test('stale telemetry is not labeled as a recent sample', () async {
+    final api = PollApi()
+      ..fail = false
+      ..ageMs = 3000;
+    final controller = StatusController(api: api, store: LocalStore(), alarm: FakeAlarm());
+    await controller.loadPersisted();
+    await controller.refresh();
+    expect(controller.statusFreshnessLabel, contains('no está vigente'));
+    expect(controller.statusFreshnessLabel, isNot(contains('Muestra del sensor reciente')));
+    controller.dispose();
+  });
+
+  test('FCM self-test messages never activate the real alarm', () async {
+    final api = PollApi();
+    final alarm = FakeAlarm();
+    final controller = StatusController(api: api, store: LocalStore(), alarm: alarm);
+    await controller.loadPersisted();
+    controller.applyPushUpdate(PushUpdate(
+      estadoRaw: 'ALERTA',
+      testId: 'a' * 64,
+    ));
+    await pump();
+    expect(alarm.started, isEmpty);
+    expect(controller.alarmActive, isFalse);
+    controller.dispose();
+  });
+
+  test('local alarm self-test runs only while there is no real alert', () async {
+    final api = PollApi()
+      ..fail = false
+      ..state = SystemState.normal;
+    final alarm = FakeAlarm();
+    final controller = StatusController(api: api, store: LocalStore(), alarm: alarm);
+    await controller.loadPersisted();
+    await controller.refresh();
+    await controller.runLocalAlarmTest();
+    expect(alarm.selfTestRuns, 1);
+
+    api.state = SystemState.alert;
+    await controller.refresh();
+    await expectLater(controller.runLocalAlarmTest(), throwsStateError);
+    expect(alarm.selfTestRuns, 1);
     controller.dispose();
   });
 

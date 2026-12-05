@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
 
 import '../config.dart';
+import '../models/status_snapshot.dart';
 import '../models/system_state.dart';
 
 class ApiException implements Exception {
@@ -51,6 +52,10 @@ class ApiClient {
   }
 
   Future<SystemState> fetchStatus() async {
+    return (await fetchStatusSnapshot()).state;
+  }
+
+  Future<StatusSnapshot> fetchStatusSnapshot() async {
     if (_baseUrl.isEmpty) {
       throw ApiException('Sin dirección de servidor configurada.');
     }
@@ -63,7 +68,7 @@ class ApiClient {
     }
     final dynamic decoded = json.decode(utf8.decode(response.bodyBytes));
     if (decoded is Map && decoded['estado'] is String) {
-      return SystemState.fromRaw(decoded['estado'] as String);
+      return StatusSnapshot.fromJson(decoded);
     }
     throw ApiException('Respuesta inesperada del servidor.');
   }
@@ -92,6 +97,32 @@ class ApiClient {
       'installationId': installationId,
       'token': token,
     });
+  }
+
+  Future<String> requestPushTest({required String installationId}) async {
+    if (_baseUrl.isEmpty) {
+      throw ApiException('Sin dirección de servidor configurada.');
+    }
+    final origin = Uri.tryParse(_baseUrl)?.origin ?? '';
+    final response = await _client
+        .post(
+          Uri.parse('$_baseUrl/api/public/push/test'),
+          headers: {
+            'Accept': 'application/json',
+            'Content-Type': 'application/json',
+            'Origin': origin,
+          },
+          body: json.encode({'installationId': installationId}),
+        )
+        .timeout(AppConfig.requestTimeout);
+    if (response.statusCode != 202) {
+      throw ApiException('El servidor respondió HTTP ${response.statusCode}.');
+    }
+    final dynamic decoded = json.decode(utf8.decode(response.bodyBytes));
+    if (decoded is Map && decoded['testId'] is String) {
+      return decoded['testId'] as String;
+    }
+    throw ApiException('Respuesta inesperada al solicitar la prueba push.');
   }
 
   Future<void> _postJson(String path, Map<String, dynamic> body) async {

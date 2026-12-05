@@ -1,7 +1,9 @@
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../models/emergency_plan.dart';
 import '../models/stored_status.dart';
 import '../models/system_state.dart';
 
@@ -21,6 +23,12 @@ class LocalStore {
   static const String _keyBackgroundEventId = 'push_background_event_id';
   static const String _keyBackgroundState = 'push_background_state';
   static const String _keyBackgroundAt = 'push_background_at_ms';
+  static const String _keyPushTestPendingId = 'push_test_pending_id';
+  static const String _keyPushTestRequestedAt = 'push_test_requested_at_ms';
+  static const String _keyPushTestReceivedId = 'push_test_received_id';
+  static const String _keyPushTestReceivedAt = 'push_test_received_at_ms';
+  static const String _keyEmergencyPlan = 'emergency_plan_local';
+  static const String _keyLargeText = 'accessibility_large_text';
 
   Future<String?> loadServerUrl() async {
     final prefs = await SharedPreferences.getInstance();
@@ -109,6 +117,60 @@ class LocalStore {
     final at = prefs.getInt(_keyBackgroundAt);
     if (eventId == null && estado == null) return null;
     return {'eventId': eventId, 'estado': estado, 'atMs': at};
+  }
+
+  Future<void> savePushTestRequest(String testId, DateTime requestedAt) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyPushTestPendingId, testId);
+    await prefs.setInt(_keyPushTestRequestedAt, requestedAt.millisecondsSinceEpoch);
+  }
+
+  Future<Map<String, dynamic>?> loadPushTestRequest() async {
+    final prefs = await SharedPreferences.getInstance();
+    final id = prefs.getString(_keyPushTestPendingId);
+    final at = prefs.getInt(_keyPushTestRequestedAt);
+    if (id == null || at == null) return null;
+    return {'id': id, 'at': DateTime.fromMillisecondsSinceEpoch(at)};
+  }
+
+  Future<void> savePushTestReceipt(String testId, DateTime receivedAt) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyPushTestReceivedId, testId);
+    await prefs.setInt(_keyPushTestReceivedAt, receivedAt.millisecondsSinceEpoch);
+    await prefs.remove(_keyPushTestPendingId);
+    await prefs.remove(_keyPushTestRequestedAt);
+  }
+
+  Future<Map<String, dynamic>?> loadPushTestReceipt() async {
+    final prefs = await SharedPreferences.getInstance();
+    final id = prefs.getString(_keyPushTestReceivedId);
+    final at = prefs.getInt(_keyPushTestReceivedAt);
+    if (id == null || at == null) return null;
+    return {'id': id, 'at': DateTime.fromMillisecondsSinceEpoch(at)};
+  }
+
+  Future<EmergencyPlan> loadEmergencyPlan() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_keyEmergencyPlan);
+    if (raw == null) return const EmergencyPlan();
+    final decoded = json.decode(raw);
+    if (decoded is Map) return EmergencyPlan.fromJson(decoded);
+    throw const FormatException('El plan de emergencia local no es válido.');
+  }
+
+  Future<void> saveEmergencyPlan(EmergencyPlan plan) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyEmergencyPlan, json.encode(plan.toJson()));
+  }
+
+  Future<bool> loadLargeTextEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_keyLargeText) ?? false;
+  }
+
+  Future<void> saveLargeTextEnabled(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyLargeText, enabled);
   }
 
   String _uuidV4() {

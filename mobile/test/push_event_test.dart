@@ -41,6 +41,17 @@ void main() {
       });
       expect(update!.sentAt, DateTime.utc(2026, 12, 4, 9));
     });
+
+    test('recognizes only well-formed device self-test messages', () {
+      final testId = 'a' * 64;
+      final update = PushUpdate.fromData({
+        'estado': 'ALERTA',
+        'test': '1',
+        'testId': testId,
+      });
+      expect(update?.testId, testId);
+      expect(PushUpdate.fromData({'estado': 'ALERTA', 'test': '1'}), isNull);
+    });
   });
 
   group('PushEventGate', () {

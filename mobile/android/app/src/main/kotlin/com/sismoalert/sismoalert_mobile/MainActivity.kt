@@ -75,6 +75,48 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.sismoalert/mobile/emergency"
+        ).setMethodCallHandler { call, result ->
+            if (call.method != "openDialer" && call.method != "draftMessage") {
+                result.notImplemented()
+                return@setMethodCallHandler
+            }
+            val phone = call.argument<String>("phone")?.trim().orEmpty()
+            if (!phone.matches(Regex("^[+0-9 ()-]{3,30}$"))) {
+                result.error("INVALID_PHONE", "El número de teléfono no es válido.", null)
+                return@setMethodCallHandler
+            }
+            val intent = when (call.method) {
+                "openDialer" -> Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", phone, null))
+                "draftMessage" -> {
+                    val message = call.argument<String>("message")?.take(1000)
+                    if (message.isNullOrBlank()) {
+                        result.error("INVALID_MESSAGE", "El mensaje está vacío.", null)
+                        return@setMethodCallHandler
+                    }
+                    Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", phone, null))
+                        .putExtra("sms_body", message)
+                }
+                else -> null
+            }
+            if (intent == null) {
+                result.notImplemented()
+            } else {
+                try {
+                    startActivity(intent)
+                    result.success(null)
+                } catch (error: ActivityNotFoundException) {
+                    result.error(
+                        "ACTIVITY_NOT_FOUND",
+                        "No hay una aplicación disponible para esta acción.",
+                        null
+                    )
+                }
+            }
+        }
     }
 
     private fun startVibration() {

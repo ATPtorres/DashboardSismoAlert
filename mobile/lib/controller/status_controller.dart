@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import '../config.dart';
 import '../models/live_update.dart';
 import '../models/push_update.dart';
+import '../models/status_snapshot.dart';
 import '../models/stored_status.dart';
 import '../models/system_state.dart';
 import '../services/alarm_service.dart';
@@ -41,6 +42,11 @@ class StatusController extends ChangeNotifier {
 
   SystemState? _serverState;
   DateTime? _lastUpdate;
+  DateTime? _statusResponseAt;
+  DateTime? _sensorReceivedAt;
+  int? _sensorAgeAtResponseMs;
+  int _staleAfterMs = 2500;
+  String? _statusSource;
   DateTime? _lastAttempt;
   bool _online = false;
   SystemState? _lastAlertState;
@@ -53,12 +59,57 @@ class StatusController extends ChangeNotifier {
   bool _liveConnected = false;
   PushEventGate _pushGate = PushEventGate();
   final LiveUpdateGate _liveGate = LiveUpdateGate();
+  String? _pendingPushTestId;
+  String? _earlyPushTestId;
+  DateTime? _pendingPushTestAt;
+  DateTime? _lastPushTestAt;
+  String? _pushTestReceiptSaveError;
 
   // --- Consultas de solo lectura -------------------------------------------
 
   SystemState get displayState => _serverState ?? _storedStatus.state ?? SystemState.noLink;
   bool get online => _online;
   DateTime? get lastUpdate => _lastUpdate;
+  DateTime? get sensorReceivedAt => _sensorReceivedAt;
+  String? get statusSource => _statusSource;
+  int? get sensorAgeMs {
+    final age = _sensorAgeAtResponseMs;
+    final received = _statusResponseAt;
+    if (age == null || received == null) return null;
+    return age +
+        DateTime.now()
+            .difference(received)
+            .inMilliseconds
+            .clamp(0, 1 << 31)
+            .toInt();
+  }
+  String get statusFreshnessLabel {
+    if (!_online) {
+      if (_lastUpdate == null) return 'Sin conexión; no hay estado reciente guardado.';
+      return 'Sin conexión al servidor. Último estado consultado hace '
+          '${_formatAge(DateTime.now().difference(_lastUpdate!))}; no confirma la situación actual.';
+    }
+    if (_statusSource == 'MANUAL') {
+      final manualAge = _sensorReceivedAt == null
+          ? 'hora no informada'
+          : 'registrada hace ${_formatAge(DateTime.now().difference(_sensorReceivedAt!))}';
+      return 'Alerta manual $manualAge; no es una medición actual del sensor.';
+    }
+    if (_statusSource == 'TELEMETRY') {
+      final age = sensorAgeMs;
+      final stale = age == null || age >= _staleAfterMs;
+      return stale
+          ? 'La muestra del sensor no está vigente · ${_sensorAgeLabel()}'
+          : 'Muestra del sensor reciente · ${_sensorAgeLabel()}';
+    }
+    if (_statusSource == 'WEBSOCKET') {
+      return 'Actualización en vivo; esperando confirmación del servidor.';
+    }
+    if (_statusSource == 'PUSH') {
+      return 'Notificación recibida; esperando confirmación del servidor.';
+    }
+    return 'Servidor accesible; vigencia de la muestra no informada.';
+  }
   DateTime? get lastAttempt => _lastAttempt;
   String get baseUrl => _baseUrl;
   SystemState? get lastAlertState => _lastAlertState;
@@ -70,6 +121,11 @@ class StatusController extends ChangeNotifier {
   bool get pushEnabled => _push?.enabled ?? false;
   bool get pushPermissionDenied => _push?.permissionDenied ?? false;
   String get pushStatusLabel => _push?.statusLabel ?? 'No configuradas';
+  bool get pushRegistered => _push?.registered ?? false;
+  String? get pendingPushTestId => _pendingPushTestId;
+  DateTime? get pendingPushTestAt => _pendingPushTestAt;
+  DateTime? get lastPushTestAt => _lastPushTestAt;
+  String? get pushTestReceiptSaveError => _pushTestReceiptSaveError;
 
   StoredStatus _storedStatus = StoredStatus.empty;
 
@@ -94,6 +150,11 @@ class StatusController extends ChangeNotifier {
       lastEventId: lastEvent ?? (backgroundEvent is String ? backgroundEvent : null),
       lastSequence: lastSequence,
     );
+    final testRequest = await _store.loadPushTestRequest();
+    _pendingPushTestId = testRequest?['id'] as String?;
+    _pendingPushTestAt = testRequest?['at'] as DateTime?;
+    final testReceipt = await _store.loadPushTestReceipt();
+    _lastPushTestAt = testReceipt?['at'] as DateTime?;
     _notify();
   }
 
@@ -114,10 +175,18 @@ class StatusController extends ChangeNotifier {
     _polling = true;
     _lastAttempt = DateTime.now();
     try {
-      final state = await _api.fetchStatus();
+      final snapshot = await _api.fetchStatusSnapshot();
       if (_disposed) return;
+      final state = snapshot.source == 'MANUAL' && snapshot.state == SystemState.alert
+          ? SystemState.manualAlert
+          : snapshot.state;
       _serverState = state;
       _online = true;
+      _statusSource = snapshot.source;
+      _sensorReceivedAt = snapshot.receivedAtUtc;
+      _sensorAgeAtResponseMs = snapshot.ageMs;
+      _staleAfterMs = snapshot.staleAfterMs ?? 2500;
+      _statusResponseAt = DateTime.now();
       await _persistState(state, DateTime.now());
       _applyAlarm(state, fresh: true);
     } catch (_) {
@@ -134,6 +203,10 @@ class StatusController extends ChangeNotifier {
   /// reconcilia con la API. Un duplicado solo provoca reconciliación.
   void applyPushUpdate(PushUpdate update) {
     if (_disposed) return;
+    if (update.testId != null) {
+      unawaited(_recordPushTestReceipt(update.testId!));
+      return;
+    }
     if (!_pushGate.accept(update, lastAuthoritativeUpdate: _lastUpdate)) {
       unawaited(refresh());
       return;
@@ -143,6 +216,7 @@ class StatusController extends ChangeNotifier {
         : update.state;
     _serverState = state;
     _online = true;
+    _statusSource = 'PUSH';
     _applyAlarm(state, fresh: true);
     unawaited(_persistState(state, DateTime.now()));
     unawaited(_store.savePushCursor(update.eventId, update.sequence));
@@ -154,6 +228,10 @@ class StatusController extends ChangeNotifier {
   /// consulta la fuente autoritativa. Si no hay red, se conserva lo guardado.
   Future<void> handlePushOpened(PushUpdate update) async {
     if (_disposed) return;
+    if (update.testId != null) {
+      await _recordPushTestReceipt(update.testId!);
+      return;
+    }
     _pushGate.markSeen(update);
     unawaited(_store.savePushCursor(update.eventId, update.sequence));
     await refresh();
@@ -166,6 +244,7 @@ class StatusController extends ChangeNotifier {
     final state = update.state;
     _serverState = state;
     _online = true;
+    _statusSource = 'WEBSOCKET';
     _applyAlarm(state, fresh: true);
     unawaited(_persistState(state, DateTime.now()));
     _notify();
@@ -242,6 +321,11 @@ class StatusController extends ChangeNotifier {
     _pushGate = PushEventGate();
     _liveGate.reset();
     _serverState = null;
+    _statusSource = null;
+    _sensorReceivedAt = null;
+    _sensorAgeAtResponseMs = null;
+    _staleAfterMs = 2500;
+    _statusResponseAt = null;
     _lastUpdate = null;
     _online = false;
     try {
@@ -255,6 +339,52 @@ class StatusController extends ChangeNotifier {
 
   Future<void> setPushEnabled(bool value) async {
     await _push?.setEnabled(value);
+    _notify();
+  }
+
+  Future<String> requestPushTest() async {
+    if (!pushEnabled || !pushRegistered) {
+      throw StateError('Activa y registra las notificaciones antes de probar FCM.');
+    }
+    final installationId = await _store.loadOrCreateInstallationId();
+    final testId = await _api.requestPushTest(installationId: installationId);
+    final requestedAt = DateTime.now();
+    await _store.savePushTestRequest(testId, requestedAt);
+    _pendingPushTestId = testId;
+    _pendingPushTestAt = requestedAt;
+    _pushTestReceiptSaveError = null;
+    _notify();
+    if (_earlyPushTestId == testId) {
+      _earlyPushTestId = null;
+      await _recordPushTestReceipt(testId);
+    } else {
+      _earlyPushTestId = null;
+    }
+    return testId;
+  }
+
+  Future<void> runLocalAlarmTest() async {
+    if (_activeAlarmState != null || _alarm.isRunning) {
+      throw StateError('No se puede probar el teléfono durante una alerta activa.');
+    }
+    await _alarm.runSelfTest();
+  }
+
+  Future<void> _recordPushTestReceipt(String testId) async {
+    if (testId != _pendingPushTestId) {
+      _earlyPushTestId = testId;
+      return;
+    }
+    final receivedAt = DateTime.now();
+    try {
+      await _store.savePushTestReceipt(testId, receivedAt);
+      _pushTestReceiptSaveError = null;
+    } catch (error) {
+      _pushTestReceiptSaveError = error.toString();
+    }
+    _lastPushTestAt = receivedAt;
+    _pendingPushTestId = null;
+    _pendingPushTestAt = null;
     _notify();
   }
 
@@ -279,6 +409,21 @@ class StatusController extends ChangeNotifier {
 
   void _notify() {
     if (!_disposed) notifyListeners();
+  }
+
+  String _sensorAgeLabel() {
+    final age = sensorAgeMs;
+    if (age == null) return 'antigüedad no informada';
+    return 'última muestra hace ${_formatAge(Duration(milliseconds: age))}';
+  }
+
+  String _formatAge(Duration age) {
+    final seconds = age.inSeconds < 0 ? 0 : age.inSeconds;
+    if (seconds < 60) return '${seconds}s';
+    final minutes = seconds ~/ 60;
+    final remaining = seconds % 60;
+    if (minutes < 60) return '${minutes}m ${remaining}s';
+    return '${minutes ~/ 60}h ${minutes % 60}m';
   }
 
   @override

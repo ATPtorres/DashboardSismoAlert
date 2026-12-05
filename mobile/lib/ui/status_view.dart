@@ -27,6 +27,7 @@ class StatusView extends StatelessWidget {
             state: state,
             online: controller.online,
             lastUpdate: controller.lastUpdate,
+            freshnessLabel: controller.statusFreshnessLabel,
           ),
           if (state.triggersAlarm && !controller.alarmActive) ...[
             const SizedBox(height: 16),
@@ -68,11 +69,13 @@ class _StatusCard extends StatelessWidget {
     required this.state,
     required this.online,
     required this.lastUpdate,
+    required this.freshnessLabel,
   });
 
   final SystemState state;
   final bool online;
   final DateTime? lastUpdate;
+  final String freshnessLabel;
 
   static Color _background(SystemState state) {
     switch (state) {
@@ -101,7 +104,11 @@ class _StatusCard extends StatelessWidget {
     final secondary = onColor.withOpacity(0.82);
     final faint = onColor.withOpacity(0.16);
 
-    return AnimatedContainer(
+    return Semantics(
+      liveRegion: true,
+      label: 'Estado ${state.label}. ${state.message} $freshnessLabel',
+      child: ExcludeSemantics(
+        child: AnimatedContainer(
       duration: const Duration(milliseconds: 350),
       curve: Curves.easeOut,
       padding: const EdgeInsets.fromLTRB(22, 20, 22, 20),
@@ -180,6 +187,25 @@ class _StatusCard extends StatelessWidget {
               color: secondary,
             ),
           ),
+          const SizedBox(height: 10),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.info_outline, size: 16, color: secondary),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  freshnessLabel,
+                  style: TextStyle(
+                    fontSize: 13,
+                    height: 1.35,
+                    fontWeight: FontWeight.w700,
+                    color: secondary,
+                  ),
+                ),
+              ),
+            ],
+          ),
           if (!online) ...[
             const SizedBox(height: 14),
             Container(
@@ -219,6 +245,8 @@ class _StatusCard extends StatelessWidget {
           ),
         ],
       ),
+        ),
+      ),
     );
   }
 }
@@ -256,7 +284,7 @@ class _OfflineBanner extends StatelessWidget {
                 ),
                 const SizedBox(height: 3),
                 Text(
-                  'Mostrando el último estado guardado · ${formatDateTime(lastUpdate)}',
+                  'Sin conexión. Último estado consultado ${formatAge(lastUpdate == null ? null : DateTime.now().difference(lastUpdate!))} · ${formatDateTime(lastUpdate)}. No confirma el estado actual.',
                   style: TextStyle(
                     fontSize: 12.5,
                     height: 1.3,

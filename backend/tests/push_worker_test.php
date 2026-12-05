@@ -47,6 +47,9 @@ try {
 
         $sent = 0;
         $sender = function (string $received, array $outbox) use (&$sent): array {
+            $message = fcmMessagePayload($received, $outbox)['message'];
+            same('sismoalert_alarm_v1', $message['android']['notification']['channel_id']);
+            same(true, $message['android']['notification']['default_vibrate_timings']);
             if ($sent++ === 0) return ['ok' => false, 'http' => 503, 'code' => 'UNAVAILABLE', 'invalid_token' => false, 'permanent' => false, 'retry' => true];
             return ['ok' => true, 'http' => 200, 'code' => null, 'invalid_token' => false, 'permanent' => false, 'retry' => false];
         };
@@ -81,6 +84,36 @@ try {
 
         same(0, (int) query('SELECT COUNT(*) FROM device_tokens WHERE id=?', [$tokenId])->fetchColumn());
         same(0, (int) query('SELECT COUNT(*) FROM push_deliveries WHERE outbox_id=?', [$outboxId])->fetchColumn());
+    });
+
+    check('device test delivery stays marked and non-alerting', function () use (&$createdTokens, &$createdOutboxes) {
+        $installation = uuid4();
+        $token = 'test-token-'.bin2hex(random_bytes(24));
+        query('INSERT INTO device_tokens(installation_id,token_hash,token_cipher,platform,app_version) VALUES (?,?,?,?,?)',
+            [$installation, hash('sha256', $token), pushEncryptToken($token), 'android', 'test']);
+        $tokenId = (int) db()->lastInsertId();
+        $createdTokens[] = $tokenId;
+        $key = hash('sha256', 'test-device-test-'.bin2hex(random_bytes(8)));
+        query('INSERT INTO push_outbox(transition_key,estado,title,body,source,`manual`) VALUES (?,?,?,?,?,0)',
+            [$key, 'NORMAL', 'PRUEBA DE NOTIFICACIONES', 'No es una alerta real.', 'DEVICE_TEST']);
+        $outboxId = (int) db()->lastInsertId();
+        $createdOutboxes[] = $outboxId;
+        query('INSERT INTO push_deliveries(outbox_id,device_token_id) VALUES (?,?)', [$outboxId, $tokenId]);
+
+        $stats = pushWorkerProcess(10, function (string $received, array $outbox): array {
+            same('DEVICE_TEST', $outbox['source']);
+            same('NORMAL', $outbox['estado']);
+            $message = fcmMessagePayload($received, $outbox)['message'];
+            same('1', $message['data']['test']);
+            same($outbox['transition_key'], $message['data']['testId']);
+            same('sismoalert_info_v1', $message['android']['notification']['channel_id']);
+            same(false, $message['android']['notification']['default_vibrate_timings']);
+            if (isset($message['android']['collapse_key'])) {
+                throw new RuntimeException('device test must not collapse with a real notification');
+            }
+            return ['ok' => true, 'http' => 200, 'code' => null, 'invalid_token' => false, 'permanent' => false, 'retry' => false];
+        });
+        same(1, $stats['sent']);
     });
 
     check('duplicate transition key is idempotent', function () use (&$createdOutboxes) {

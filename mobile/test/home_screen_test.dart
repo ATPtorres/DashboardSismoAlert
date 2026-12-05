@@ -6,7 +6,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sismoalert_mobile/config.dart';
 import 'package:sismoalert_mobile/controller/status_controller.dart';
 import 'package:sismoalert_mobile/models/system_state.dart';
+import 'package:sismoalert_mobile/models/status_snapshot.dart';
 import 'package:sismoalert_mobile/services/alarm_service.dart';
+import 'package:sismoalert_mobile/services/accessibility_settings.dart';
 import 'package:sismoalert_mobile/services/api_client.dart';
 import 'package:sismoalert_mobile/services/local_store.dart';
 import 'package:sismoalert_mobile/ui/home_screen.dart';
@@ -17,9 +19,9 @@ class OfflineApi extends ApiClient {
   bool fail = true;
 
   @override
-  Future<SystemState> fetchStatus() async {
+  Future<StatusSnapshot> fetchStatusSnapshot() async {
     if (fail) throw ApiException('sin red');
-    return SystemState.normal;
+    return const StatusSnapshot(state: SystemState.normal);
   }
 }
 
@@ -32,6 +34,9 @@ class NoopAlarm implements AlarmRunner {
 
   @override
   Future<void> stop() async {}
+
+  @override
+  Future<void> runSelfTest() async {}
 }
 
 void main() {
@@ -71,11 +76,18 @@ void main() {
       store: LocalStore(),
       alarm: NoopAlarm(),
     );
+    final accessibility = AccessibilitySettings(LocalStore());
+    await accessibility.load();
     await controller.loadPersisted();
     addTearDown(controller.dispose);
 
     await tester.pumpWidget(
-      MaterialApp(home: HomeScreen(controller: controller)),
+      MaterialApp(
+        home: HomeScreen(
+          controller: controller,
+          accessibility: accessibility,
+        ),
+      ),
     );
     await controller.refresh();
     await tester.pumpAndSettle();

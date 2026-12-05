@@ -1,16 +1,24 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 import '../config.dart';
 import '../controller/status_controller.dart';
 import '../models/system_state.dart';
+import '../services/accessibility_settings.dart';
 import '../theme.dart';
 import 'format.dart';
 
 class InfoView extends StatefulWidget {
-  const InfoView({super.key, required this.controller});
+  const InfoView({
+    super.key,
+    required this.controller,
+    required this.accessibility,
+  });
 
   final StatusController controller;
+  final AccessibilitySettings accessibility;
 
   @override
   State<InfoView> createState() => _InfoViewState();
@@ -18,10 +26,26 @@ class InfoView extends StatefulWidget {
 
 class _InfoViewState extends State<InfoView> {
   late final Future<PackageInfo> _packageInfo = PackageInfo.fromPlatform();
+  bool _localTestRunning = false;
+  bool _pushTestRequesting = false;
+  Timer? _pushTestTimeout;
+
+  @override
+  void initState() {
+    super.initState();
+    _schedulePushTimeout();
+  }
+
+  @override
+  void dispose() {
+    _pushTestTimeout?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
+    final pushTestStatus = _pushTestStatus(controller);
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
       children: [
@@ -167,6 +191,44 @@ class _InfoViewState extends State<InfoView> {
                   controller.setPushEnabled(value);
                 },
               ),
+              const SizedBox(height: 8),
+              _InfoRow(
+                label: 'Prueba de FCM',
+                value: pushTestStatus,
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: !controller.pushRegistered || _pushTestRequesting
+                      ? null
+                      : _requestPushTest,
+                  icon: const Icon(Icons.notifications_active_outlined),
+                  label: Text(_pushTestRequesting
+                      ? 'Enviando prueba…'
+                      : 'Solicitar prueba de notificación push'),
+                ),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'La prueba se envía solo a este dispositivo y no activa la alarma real. Para comprobar segundo plano, minimiza la app y toca la notificación. “Registrada” no significa “entregada”.',
+                style: TextStyle(fontSize: 12, height: 1.4, color: kGrayText),
+              ),
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.tonalIcon(
+                  onPressed: _localTestRunning ? null : _runLocalTest,
+                  icon: const Icon(Icons.volume_up_outlined),
+                  label: Text(_localTestRunning
+                      ? 'Prueba local en curso…'
+                      : 'Probar sonido y vibración (5 s)'),
+                ),
+              ),
+              const Text(
+                'Prueba local del teléfono; no valida FCM ni genera una alerta real.',
+                style: TextStyle(fontSize: 12, height: 1.4, color: kGrayText),
+              ),
               if (controller.displayState == SystemState.unknown) ...[
                 const SizedBox(height: 12),
                 _InfoRow(
@@ -174,6 +236,20 @@ class _InfoViewState extends State<InfoView> {
                   value: 'No reconocido por la app',
                 ),
               ],
+              const Divider(height: 28),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text(
+                  'Texto grande',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: kNavy),
+                ),
+                subtitle: const Text(
+                  'Aumenta el tamaño mínimo del texto en toda la app.',
+                  style: TextStyle(fontSize: 12, color: kGrayText),
+                ),
+                value: widget.accessibility.largeText,
+                onChanged: _setLargeText,
+              ),
             ],
           ),
         ),
@@ -197,6 +273,87 @@ class _InfoViewState extends State<InfoView> {
         ),
       ],
     );
+  }
+
+  String _pushTestStatus(StatusController controller) {
+    final requestedAt = controller.pendingPushTestAt;
+    if (controller.pendingPushTestId != null) {
+      if (requestedAt == null ||
+          DateTime.now().difference(requestedAt) > const Duration(seconds: 30)) {
+        return 'Sin confirmación en 30 s; revisa conexión y configuración FCM.';
+      }
+      return 'Prueba enviada; si la app está en segundo plano, toca la notificación para confirmar recepción.';
+    }
+    final receivedAt = controller.lastPushTestAt;
+    if (receivedAt == null) return 'Aún no se ha confirmado una prueba FCM en esta app.';
+    final saveError = controller.pushTestReceiptSaveError;
+    if (saveError != null) {
+      return 'Prueba recibida, pero no se pudo guardar localmente: $saveError';
+    }
+    return 'Última prueba recibida por esta app: ${formatDateTime(receivedAt)}';
+  }
+
+  Future<void> _requestPushTest() async {
+    setState(() => _pushTestRequesting = true);
+    try {
+      await widget.controller.requestPushTest();
+      _schedulePushTimeout();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('No se pudo solicitar la prueba FCM: $error')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _pushTestRequesting = false);
+    }
+  }
+
+  void _schedulePushTimeout() {
+    _pushTestTimeout?.cancel();
+    final requestedAt = widget.controller.pendingPushTestAt;
+    if (requestedAt == null) return;
+    final remaining = const Duration(seconds: 30) -
+        DateTime.now().difference(requestedAt);
+    if (remaining <= Duration.zero) return;
+    _pushTestTimeout = Timer(remaining, () {
+      if (mounted) setState(() {});
+    });
+  }
+
+  Future<void> _setLargeText(bool enabled) async {
+    try {
+      await widget.accessibility.setLargeText(enabled);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('No se pudo guardar el ajuste: $error')),
+        );
+      }
+    }
+  }
+
+  Future<void> _runLocalTest() async {
+    setState(() => _localTestRunning = true);
+    try {
+      await widget.controller.runLocalAlarmTest();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Prueba local iniciada. Comprueba sonido, vibración y notificación.'),
+          ),
+        );
+      }
+      await Future<void>.delayed(const Duration(seconds: 5));
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('No se pudo probar la alarma local: $error')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _localTestRunning = false);
+    }
   }
 
   Future<void> _editServer(BuildContext context, StatusController controller) async {

@@ -1,5 +1,5 @@
 """Real HTTPS/PHP/MySQL integration. ONLY the isolated sismoalert-test stack."""
-import concurrent.futures, copy, http.cookiejar, json, pathlib, secrets, ssl, subprocess, time, urllib.request, urllib.error, uuid
+import concurrent.futures, copy, datetime, http.cookiejar, json, pathlib, secrets, ssl, subprocess, time, urllib.request, urllib.error, uuid
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 DC=['docker','compose','-p','sismoalert-test','-f','compose.yaml','-f','deploy/test.yaml']
 BASE='https://localhost:9443'
@@ -34,6 +34,9 @@ def check(name,fn):
     global passed
     fn();passed+=1;print('PASS',name,flush=True)
 
+def assert_true(condition,detail='condition failed'):
+    if not condition:raise AssertionError(detail)
+
 def wait_for_database(timeout=90):
     deadline=time.monotonic()+timeout
     last_error='database did not become ready'
@@ -49,11 +52,12 @@ def wait_for_database(timeout=90):
 def main():
     # Safe reruns reset only the disposable test database selected by the fixed compose project.
     wait_for_database()
-    sql('SET FOREIGN_KEY_CHECKS=0;\n'+''.join('DROP TABLE IF EXISTS '+t+';\n' for t in ['node_location_versions','push_deliveries','push_outbox','push_state','device_tokens','push_rate_limits','gateway_status','manual_alerts','schema_migrations','auth_lock','users','sectors','user_sector_access','sessions','login_attempts','gateways','nodes','events','telemetry_summaries','config_versions','audit_logs'])+'SET FOREIGN_KEY_CHECKS=1;')
+    sql('SET FOREIGN_KEY_CHECKS=0;\n'+''.join('DROP TABLE IF EXISTS '+t+';\n' for t in ['incident_activity','incident_cases','node_location_versions','push_deliveries','push_outbox','push_state','device_tokens','push_rate_limits','gateway_status','manual_alerts','schema_migrations','auth_lock','users','sectors','user_sector_access','sessions','login_attempts','gateways','nodes','events','telemetry_summaries','config_versions','audit_logs'])+'SET FOREIGN_KEY_CHECKS=1;')
     sql((ROOT/'backend/migrations/001.sql').read_text())
     sql((ROOT/'backend/migrations/003.sql').read_text())
     sql((ROOT/'backend/migrations/004.sql').read_text())
     sql((ROOT/'backend/migrations/006.sql').read_text())
+    sql((ROOT/'backend/migrations/007.sql').read_text())
     sql("REVOKE ALL PRIVILEGES ON sismoalert.* FROM 'sismoapp'@'%'; GRANT SELECT,INSERT,UPDATE,DELETE ON sismoalert.* TO 'sismoapp'@'%';")
     adminpass=secrets.token_urlsafe(24);userpass=secrets.token_urlsafe(24);device=secrets.token_hex(32)
     cmd(['exec','-T','app','php','/app/backend/bin/admin.php','bootstrap','admin'],adminpass)
@@ -62,6 +66,11 @@ def main():
     cmd(['exec','-T','app','php','/app/backend/bin/admin.php','provision-device','REAL-GW','S01','1','REAL'],real_device)
     anonymous=Client();admin=Client();regular=Client()
     check('public projection contains no coordinates, users or diagnostic',lambda: assert_public(anonymous.call('/api/v1/public/state')))
+    initial_public_status=anonymous.call('/api/public/status')
+    check('public status includes explicit source and freshness metadata',lambda:assert_true(
+        initial_public_status['source']=='UNKNOWN' and initial_public_status['ageMs'] is None
+        and initial_public_status['linkState']=='UNKNOWN' and 'receivedAtUtc' in initial_public_status,
+        initial_public_status))
     check('anonymous diagnostics denied',lambda:anonymous.call('/api/v1/info',expected=401))
     check('legacy route fails closed pending real firmware',lambda:anonymous.call('/api/estado',expected=501))
     check('untrusted origin rejected before login',lambda:anonymous.call('/api/v1/session','POST',{'username':'admin','password':adminpass},expected=403,headers={'Origin':'https://evil.invalid'}))
@@ -72,6 +81,8 @@ def main():
     assert sql("SELECT COUNT(*) FROM device_tokens").strip()=='1'
     check('duplicate push registration is idempotent',lambda:anonymous.call('/api/public/push/token','POST',{'installationId':installation,'token':push_token,'platform':'android','appVersion':'1.0.0'}));assert sql("SELECT COUNT(*) FROM device_tokens").strip()=='1'
     check('invalid push token rejected',lambda:anonymous.call('/api/public/push/token','POST',{'installationId':str(uuid.uuid4()),'token':'short'},expected=400))
+    check('push self-test cannot target an unregistered installation',lambda:anonymous.call(
+        '/api/public/push/test','POST',{'installationId':str(uuid.uuid4())},expected=404))
     check('push token revocation removes ciphertext',lambda:anonymous.call('/api/public/push/token/revoke','POST',{'installationId':installation,'token':push_token}));assert sql("SELECT COUNT(*) FROM device_tokens").strip()=='0'
     installation_b=str(uuid.uuid4());push_token_b='test-'+secrets.token_hex(32)
     check('active token retained for transition delivery',lambda:anonymous.call('/api/public/push/token','POST',{'installationId':installation_b,'token':push_token_b,'platform':'android','appVersion':'1.0.0'}))
@@ -79,9 +90,12 @@ def main():
     check('secure HttpOnly SameSite session cookie',lambda:bool(passed_cookie))
     uid=admin.call('/api/v1/users','POST',{'username':"operator' OR 1=1 --",'password':userpass,'role':'USUARIO','sectors':['S01']},expected=201)['id']
     check('SQL-looking username treated as literal data',lambda:regular.login("operator' OR 1=1 --",userpass))
-    for path in ['/api/v1/info','/api/v1/users','/api/v1/events?sectorId=S01','/api/v1/config?sectorId=S01','/api/v1/node-locations?sectorId=S01','/api/v1/audit?sectorId=S01','/api/v1/manual-alert','/api/v1/export/events.csv?sectorId=S01']:
+    for path in ['/api/v1/info','/api/v1/users','/api/v1/events?sectorId=S01','/api/v1/incidents?sectorId=S01','/api/v1/config?sectorId=S01','/api/v1/node-locations?sectorId=S01','/api/v1/audit?sectorId=S01','/api/v1/users/'+uid+'/sessions','/api/v1/manual-alert','/api/v1/export/events.csv?sectorId=S01']:
         check('USUARIO denied '+path,lambda p=path:regular.call(p,expected=403))
     check('regular user can read authorized state',lambda:regular.call('/api/v1/state'))
+    accounts=admin.call('/api/v1/users')['users']
+    regular_account=next(account for account in accounts if account['id']==uid)
+    check('account activity reports last login and active sessions',lambda:assert_true(regular_account['last_login_at'] and regular_account['active_sessions']==1,regular_account))
     check('CSRF mutation rejected',lambda:admin.call('/api/v1/config','PATCH',{'sectorId':'S01','expectedVersion':0,'notice':'x'},expected=403,headers={'X-CSRF-Token':'wrong'}))
     check('last administrator cannot be deactivated',lambda:admin.call('/api/v1/users/1','PATCH',{'active':False},expected=409))
     check('sector ID tampering rejected',lambda:admin.call('/api/v1/events?sectorId=S02',expected=403))
@@ -123,6 +137,24 @@ def main():
     real=admin.call('/api/v1/events?sectorId=S01');assert real['items']==[]
     history=admin.call('/api/v1/events?sectorId=S01&origin=SIMULATED');assert len(history['items'])==1 and isinstance(history['items'][0]['storageId'],str)
     check('REAL and SIMULATED histories isolated',lambda:bool(history))
+    incidents=admin.call('/api/v1/incidents?sectorId=S01&origin=SIMULATED')
+    incident=incidents['items'][0]
+    check('anomaly event appears as a pending incident',lambda:assert_true(incident['status']=='PENDING' and incident['storageId']==history['items'][0]['storageId'],incident))
+    update={'status':'ACKNOWLEDGED','assigneeId':uid,'note':'Revisar el montaje del sensor.'}
+    admin.call('/api/v1/incidents/'+incident['storageId'],'PATCH',update)
+    admin.call('/api/v1/incidents/'+incident['storageId'],'PATCH',{'status':'IN_PROGRESS','note':'Inspección solicitada.'})
+    tracked=admin.call('/api/v1/incidents?sectorId=S01&origin=SIMULATED&status=IN_PROGRESS')
+    check('incident status, assignment and sector account are saved',lambda:assert_true(tracked['total']==1 and tracked['items'][0]['assigneeId']==uid,tracked))
+    activity=admin.call('/api/v1/incidents/'+incident['storageId']+'/activity?sectorId=S01')
+    check('incident timeline records origin and each update',lambda:assert_true(len(activity['items'])==3 and activity['items'][1]['note']==update['note'],activity))
+    today=datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+    filtered_audit=admin.call(f'/api/v1/audit?sectorId=S01&action=INCIDENT_UPDATE&actorId=1&from={today}&to={today}&limit=1')
+    assert filtered_audit['total']==2 and filtered_audit['nextCursor']
+    next_audit=admin.call(f'/api/v1/audit?sectorId=S01&action=INCIDENT_UPDATE&actorId=1&from={today}&to={today}&limit=1&cursor='+filtered_audit['nextCursor'])
+    check('audit filters by account, action and date with working pagination',lambda:assert_true(len(filtered_audit['items'])==len(next_audit['items'])==1 and not next_audit['nextCursor'],(filtered_audit,next_audit)))
+    check('incident updates are written to the audit log',lambda:assert_audit(admin.call('/api/v1/audit?sectorId=S01&action=INCIDENT_UPDATE'),'INCIDENT_UPDATE'))
+    check('incident data cannot be read outside the authorized sector',lambda:admin.call('/api/v1/incidents?sectorId=S02',expected=403))
+    check('incident assignee must be an active account in the sector',lambda:admin.call('/api/v1/incidents/'+incident['storageId'],'PATCH',{'assigneeId':'999999'},expected=400))
     csv=admin.call('/api/v1/export/events.csv?sectorId=S01&origin=SIMULATED');assert 'SIMULATED' in csv and '-17.39779' in csv and "'-17.39779" not in csv and 'UNSYNCED' in csv
     check('CSV preserves units, origin, time quality and negative numeric coordinates',lambda:bool(csv))
     future=copy.deepcopy(e);future.update({'id':'evt-future','sequence':2,'type':'FUTURO_ESTADO_V2'})
@@ -136,6 +168,12 @@ def main():
     check('summaries replay without duplication',lambda:anonymous.call('/internal/v1/ingest/summaries','POST',{'schemaVersion':1,'items':[summary]},headers=h));assert sql('SELECT COUNT(*) FROM telemetry_summaries').strip()=='1'
     alert_summary={'nodeId':'1','nodeBootId':'test-boot','sequence':11,'origin':'REAL','drill':False,'receivedAtGatewayUptimeMs':300,'valid':True,'accelerationG':{'x':.1,'y':0,'z':1},'detectionState':'ALERTA','link':True,'sensorOK':True,'referenceReady':True}
     check('authoritative alert transition emits outbox and delivery',lambda:anonymous.call('/internal/v1/ingest/summaries','POST',{'schemaVersion':1,'items':[alert_summary]},headers=rh))
+    public_status=anonymous.call('/api/public/status')
+    check('public status reports a fresh telemetry source without node details',lambda:assert_true(
+        public_status['estado']=='ALERTA' and public_status['source']=='TELEMETRY'
+        and public_status['ageMs'] is not None and public_status['receivedAtUtc']
+        and 'nodeId' not in public_status and 'sectorId' not in public_status,
+        public_status))
     assert sql("SELECT estado FROM push_state WHERE id=1").strip()=='ALERTA'
     assert sql("SELECT COUNT(*) FROM push_outbox WHERE estado='ALERTA'").strip()=='1'
     assert sql("SELECT COUNT(*) FROM push_deliveries").strip()=='1'
@@ -198,6 +236,10 @@ def main():
     check('automatic transition is audited',lambda:assert_audit(admin.call('/api/v1/audit?sectorId=S01'),'AUTOMATIC_ALERT_CONFIRM'))
     manual_off={'action':'FINALIZAR','sectorId':'S01','mode':'MANUAL','currentPassword':adminpass}
     admin.call('/api/v1/manual-alert','POST',manual_off)
+    revoked=admin.call('/api/v1/users/'+uid+'/sessions','DELETE')
+    check('administrator can revoke all sessions for a scoped account',lambda:assert_true(revoked['revoked']==1 and not revoked['selfRevoked'],revoked))
+    check('revoked account session is rejected immediately',lambda:regular.call('/api/v1/state',expected=401))
+    regular.login("operator' OR 1=1 --",userpass)
     check('permission change revokes existing sessions',lambda:admin.call('/api/v1/users/'+uid,'PATCH',{'active':False}))
     check('revoked session immediately rejected',lambda:regular.call('/api/v1/state',expected=401))
     # Isolated DB stop cannot affect the main development stack.

@@ -9,6 +9,7 @@ class PushUpdate {
     this.sequence,
     this.sentAt,
     this.manual = false,
+    this.testId,
     this.title,
     this.body,
   });
@@ -18,6 +19,7 @@ class PushUpdate {
   final int? sequence;
   final DateTime? sentAt;
   final bool manual;
+  final String? testId;
   final String? title;
   final String? body;
 
@@ -50,12 +52,17 @@ class PushUpdate {
     final transitionAt = transitionRaw == null ? null : DateTime.tryParse(transitionRaw);
     final manualRaw = (data['manual'] ?? '').toString().toLowerCase();
     final manual = manualRaw == '1' || manualRaw == 'true';
+    final testRaw = (data['test'] ?? '').toString().toLowerCase();
+    final testId = (data['testId'] ?? '').toString();
+    final isTest = testRaw == '1' || testRaw == 'true';
+    if (isTest && !RegExp(r'^[a-f0-9]{64}$').hasMatch(testId)) return null;
     return PushUpdate(
       estadoRaw: parsed.raw,
       eventId: eventId.isEmpty ? null : eventId,
       sequence: sequence,
       sentAt: transitionAt ?? sentAt,
       manual: manual,
+      testId: isTest ? testId : null,
       title: title,
       body: body,
     );
