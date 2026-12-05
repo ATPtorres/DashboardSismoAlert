@@ -195,32 +195,6 @@ class _InfoViewState extends State<InfoView> {
             label: const Text('Cambiar servidor'),
           ),
         ),
-        const SizedBox(height: 26),
-        Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: kYellowSoft,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: kYellow),
-          ),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Icon(Icons.info_outline, color: kNavy, size: 20),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  'Monitor experimental de vibraciones. No predice terremotos ni sustituye las alertas oficiales.',
-                  style: TextStyle(
-                    fontSize: 12,
-                    height: 1.4,
-                    color: kNavy.withOpacity(0.82),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
       ],
     );
   }

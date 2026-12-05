@@ -187,6 +187,11 @@ Requisitos:
 - En despliegues reales, publicar `ws` detrás de un proxy TLS; no abrir el
   puerto interno a Internet.
 
+Para publicar Dashboard, API y WebSocket con un único dominio ngrok, sigue
+[`../deploy/ngrok.md`](../deploy/ngrok.md). El script de esa guía compila el
+APK con las URLs públicas correctas; no abras el puerto 8444 directamente en
+ngrok.
+
 ---
 
 ## 6. Compilar los APK

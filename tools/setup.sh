@@ -19,9 +19,11 @@ fi
 if [ ! -f .local/tls/ca.crt ]; then
   openssl req -x509 -newkey rsa:3072 -nodes -sha256 -days 365 -keyout .local/tls/ca.key -out .local/tls/ca.crt -subj '/CN=SismoAlert Development CA' 2>/dev/null
 fi
-if [ ! -f .local/tls/server.crt ]; then
+if [ ! -f .local/tls/server.crt ] \
+  || ! openssl x509 -in .local/tls/server.crt -noout -ext subjectAltName | grep -q 'DNS:app' \
+  || ! openssl x509 -in .local/tls/server.crt -noout -ext subjectAltName | grep -q 'DNS:ws'; then
   openssl req -newkey rsa:3072 -nodes -sha256 -keyout .local/tls/server.key -out .local/tls/server.csr -subj '/CN=localhost' 2>/dev/null
-  printf 'subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n' > .local/tls/extensions
+  printf 'subjectAltName=DNS:localhost,DNS:app,DNS:ws,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n' > .local/tls/extensions
   openssl x509 -req -in .local/tls/server.csr -CA .local/tls/ca.crt -CAkey .local/tls/ca.key -CAcreateserial -out .local/tls/server.crt -days 90 -sha256 -extfile .local/tls/extensions
 fi
 # Apache master requires read access to development TLS keys mounted into the container.
