@@ -13,7 +13,7 @@ if (file("google-services.json").exists()) {
 
 android {
     namespace = "com.sismoalert.sismoalert_mobile"
-    compileSdk = 34
+    compileSdk = 36
 
     compileOptions {
         coreLibraryDesugaringEnabled = true
@@ -27,7 +27,7 @@ android {
 
     defaultConfig {
         applicationId = "com.sismoalert.sismoalert_mobile"
-        minSdk = 23
+        minSdkVersion = flutter.minSdkVersion
         targetSdk = 34
         versionCode = 1
         versionName = "1.0.0"
