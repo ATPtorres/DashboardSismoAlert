@@ -1,0 +1,38 @@
+services:
+  app:
+    environment:
+      APP_ORIGIN: https://${NGROK_DOMAIN:?Set NGROK_DOMAIN in .local/ngrok.env}
+  ws:
+    environment:
+      APP_ORIGIN: https://${NGROK_DOMAIN:?Set NGROK_DOMAIN in .local/ngrok.env}
+      WS_ALLOWED_ORIGINS: https://${NGROK_DOMAIN:?Set NGROK_DOMAIN in .local/ngrok.env}
+      STATUS_HOST: ${NGROK_DOMAIN:?Set NGROK_DOMAIN in .local/ngrok.env}
+      STATUS_SERVER_NAME: app
+  ngrok-proxy:
+    image: nginx:1.29-alpine
+    profiles: [ngrok]
+    restart: unless-stopped
+    expose: ['8080']
+    volumes:
+      - ./deploy/ngrok-proxy.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./.local/tls/ca.crt:/etc/nginx/ca.crt:ro
+    depends_on:
+      - app
+      - ws
+    networks: [frontend]
+  ngrok:
+    image: ngrok/ngrok:3
+    profiles: [ngrok]
+    restart: unless-stopped
+    env_file: .local/ngrok.env
+    command:
+      - http
+      - http://ngrok-proxy:8080
+      - --url
+      - https://${NGROK_DOMAIN:?Set NGROK_DOMAIN in .local/ngrok.env}
+      - --inspect=false
+      - --log
+      - stdout
+    depends_on:
+      - ngrok-proxy
+    networks: [frontend]

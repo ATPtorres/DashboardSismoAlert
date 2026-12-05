@@ -1,14 +1,118 @@
 # SismoAlert Offline
 
-Panel local de vibraciones en español, sin dependencias de red en el navegador. HTML/CSS/JavaScript modular y Canvas; API PHP 8.4.14/PDO; MySQL 8.4.7/InnoDB. Dos roles: **USUARIO** y **ADMINISTRADOR**, con autorización efectiva por sector.
+Panel local de vibraciones en español, sin dependencias de red en el navegador. HTML/CSS/JavaScript modular y Canvas; API PHP 8.4.14/PDO; MySQL 8.4.7/InnoDB. Dos roles: **USUARIO** y **ADMINISTRADOR**, con autorización efectiva por sector. Incluye además una **app Android (Flutter)** en `mobile/` que consulta `GET /api/public/status`, recibe notificaciones FCM en segundo plano/terminada y usa un WebSocket solo en primer plano como aceleración.
 
 > Monitor experimental de vibraciones. No predice terremotos ni sustituye las alertas oficiales.
 
 ## Estado de la entrega
 
-Implementados y probados: frontend adaptable, estados independientes y caducidad, demostración explícita, sesiones HTTPS, cuentas/sectores/revocación, protección concurrente del último administrador, configuración versionada, auditoría, historial con filtros por tipo/fecha y exportación CSV/JSON, gráficas de escala adaptativa, ingesta transaccional e idempotente, índices de retención y auditoría de bajo volumen, copias/restauración de prueba y empaquetado de recursos estáticos.
+Implementados y probados: frontend adaptable, estados independientes y caducidad, demostración explícita, sesiones HTTPS, cuentas/sectores/revocación, protección concurrente del último administrador, configuración versionada, auditoría, historial con filtros por tipo/fecha y exportación CSV/JSON, gráficas de escala adaptativa con visualización relativa (Δg) en tiempo real desde telemetría incremental, ingesta transaccional e idempotente (lotes seriales de hasta 20 muestras), índices de retención y auditoría de bajo volumen, copias/restauración de prueba y empaquetado de recursos estáticos.
 
-**Integración de hardware V3:** el adaptador de esta rama está preparado para el firmware externo SismoAlert Integral V3. El usuario confirma que el emisor, el receptor y la comunicación ESP-NOW ya fueron validados físicamente. El repositorio no copia ni modifica esos sketches: un recolector PHP en el PC consulta `http://192.168.4.1/api/estado`, registra secuencias reales en MySQL y alimenta el dashboard autenticado. El panel web que ya sirve el receptor permanece independiente. La ejecución real todavía requiere aprovisionar el token local, configurar XAMPP y mantener el recolector activo. Véase [guía XAMPP + ESP32](xampp/README.md) y [notas de integración](docs/integration-notes.md).
+**Nuevo cliente móvil:** `mobile/` contiene una app Android Flutter para los ocupantes del edificio (estado, alarma visual/sonora/vibratoria, evacuación e información). No tiene login ni se conecta al ESP32: consulta la API pública del Dashboard, recibe notificaciones FCM con la app en segundo plano/terminada y un WebSocket solo en primer plano. El sondeo sigue siendo la fuente autoritativa y el respaldo. No se requieren cambios en firmware ni en el panel web.
+
+**Integración de hardware V3:** el repositorio ahora incluye el firmware completo de la pareja **SismoAlert Integral V3** dentro de `firmware/` (`SismoAlert_Integral_V3_Emisor` y `SismoAlert_Integral_V3_Receptor`), junto con su protocolo binario compartido (`protocolo_v3.h`) y recursos embebidos. El emisor y el receptor ya fueron validados físicamente por el usuario sobre ESP32 con comunicación ESP-NOW cifrada, y **ambos ESP32 fueron actualizados a la última versión del firmware** de este repositorio. En paralelo, el recolector PHP en el PC (`tools/esp32-collector.php`) usa la **salida serial USB NDJSON del receptor como enlace principal** (lector `tools/serial-reader.ps1` con auto-detección de puerto) y consulta `http://192.168.4.1/api/estado` solo como **respaldo automático**; registra secuencias, eventos reales y el estado de conexión en MySQL/MariaDB y alimenta el dashboard autenticado. El panel web embebido del receptor y su señalización física permanecen autónomos e independientes. Para la ejecución integrada con el dashboard local se requiere aprovisionar el token en el equipo (`tools/provision-esp32.ps1`), configurar XAMPP o Docker y mantener el recolector activo. Véase [guía XAMPP + ESP32](xampp/README.md), [notas de integración](docs/integration-notes.md), [contrato NDJSON](docs/serial-ndjson.md) y [guía de pruebas del enlace serial](docs/test-serial.md).
+
+### Avances de esta iteración: enlace serial USB como fuente principal
+
+Todo lo siguiente está implementado y verificado en equipo real (ESP32 + XAMPP/Apache + MariaDB):
+
+- **Receptor NDJSON:** `emitirSerialNDJSON()` emite **una línea JSON por actualización válida** (paquete `DATO`, `EVENTO` y la transición a `SIN_ENLACE`), con el campo `antiguedadMs` y búfer ampliado a 720 B. Es el único cambio de firmware: `protocolo_v3.h`, el emisor, los LED y el buzzer **no se modifican**.
+- **Cinco estados de conexión** reportados al backend: `SIN DISPOSITIVO`, `CONECTADO`, `RECIBIENDO TELEMETRÍA`, `SIN DATOS` y `ERROR DE COMUNICACIÓN`, persistidos por `POST /internal/v1/ingest/serial-status` en la tabla `gateway_status` (migración `backend/migrations/003.sql`, junto a `manual_alerts`).
+- **Colector resistente a fallos** (`tools/esp32-collector.php`): auto-detección y reconexión del puerto, **respaldo WiFi automático** a `http://192.168.4.1/api/estado` tras `SERIAL_FALLBACK_MS` (8 s) sin telemetría USB, timeouts acotados a 2 s, log sin búfer y **canal lector por archivo** (`.local/serial-stream.ndjson`) por limitaciones de `proc_open()` en Windows. Se envían **lotes de hasta 20 muestras cada 0,5 s** (colas en memoria) con cabecera `Host` pública aunque la ingesta vaya por `localhost`, reloj monotónico para el reporte de estado y sin líneas de depuración ruidosas.
+- **Dashboard en tiempo real (web):** telemetría incremental `GET /api/v1/telemetry?after=<cursor>`, gráfica de intensidad en Δg respecto a una línea base móvil, escala adaptativa y animación continua; los ejes X/Y/Z se actualizan desde muestras reales recibidas.
+- **Avisos emergentes (solo UI):** ventanas modales con cola, cuenta regresiva de **15 s** y botones `Activar alerta general` / `Esperar` para vibración detectada (solo ADMINISTRADOR); **avisos de comunicación** (receptor/emisor/sensor desconectados o recuperados). Estos eventos también se registran en el historial cuando el colector/backend los persiste (`RECEPTOR_*`, `EMISOR_*`, `ERROR_COMUNICACION`, `SENSOR_*`).
+- **Rendimiento de ingesta:** migración `backend/migrations/005.sql` añade índice `(node_id, id)` en `telemetry_summaries`; `publicStatus()` resuelve la última muestra con `MAX(id)` por nodo y el registro de transición de estado se hace una vez por lote (no por muestra). `tools/setup.sh` aplica las migraciones 002–005 si faltan.
+- **Dashboard ampliado para ADMINISTRADOR:** franja de conexión con los 5 estados, puerto y fuente; tarjeta de estado del receptor (`NORMAL`, `REFERENCIA`, `ALERTA`, `ERROR_SENSOR`, `SIN_ENLACE`); telemetría con RSSI, intensidad (`cambio`), fecha/hora y antigüedad.
+- **Alerta general manual:** botones `ACTIVAR ALERTA GENERAL` / `FINALIZAR ALERTA` con el mismo comportamiento que una alerta real (solo ADMINISTRADOR, con CSRF, idempotentes, evento `MANUAL:<sector>:<hex>` y auditoría `MANUAL_ALERT`), guardados en `manual_alerts` sin enviar comandos ESP-NOW.
+- **API pública preparada y consumida por la app móvil:** `GET /api/public/status` devuelve `NORMAL`, `ALERTA`, `REFERENCIA`, `ERROR_SENSOR` o `SIN_ENLACE`; no requiere sesión ni expone sectores, coordenadas ni nodos. La alerta manual se reporta como `ALERTA`. La app `mobile/` ya consume este endpoint.
+- **Verificación ejecutada:** `npm test` → **21/21** (última ejecución); `php -l` limpio en archivos PHP editados; verificación en vivo del dashboard con Playwright (gráfica en movimiento, insignia `RECIBIENDO TELEMETRÍA`, historial con tipos de comunicación). La guía completa de 11 criterios de aceptación está en [`docs/test-serial.md`](docs/test-serial.md).
+
+### Correcciones aplicadas en esta revisión obligatoria
+
+1. **Login como pantalla inicial:** sin sesión válida el body del panel lleva clase `unauthenticated` y el dashboard solo renderiza la vista de login (barra lateral, panel, gráficas, mapas y alertas ocultos); el poller deja de pedirlos. Sesión, cierre y rutas privadas protegidas.
+2. **Aviso informativo:** el bloque «Monitor experimental de vibraciones. No predice terremotos ni sustituye las alertas oficiales» fue eliminado del dashboard (frontend y backend por su origen; no existía en backend operativo). La app móvil nueva lo conserva únicamente en su pantalla «Info».
+3. **Alerta general manual:** corregido el `TypeError` en `query(...,[$node['id']])` (parámetro entero en vez de array) que devolvía `500 No se pudo completar la operación`; ahora ACTIVAR/FINALIZAR responden bien y la API pública refleja la alerta.
+4. **Ubicación del nodo:** la NDJSON del receptor y el snapshot del colector incluyen `radioReferenciaM`; el mapa dibuja el marcador con coordenadas y radio, y expone un error claro si faltan coordenadas.
+5. **Gráficas:** se corrigió el hueco por saltos de secuencia con muestreo cada 500 ms (0,25 s de telemetría), lo que rompía la línea en tramos de un punto; ahora la línea es continua, se desplaza y muestra muestras reales.
+
+## Arquitectura integral y Firmware V3
+
+El sistema completo opera en tres capas desacopladas:
+
+```text
+MPU6050 (I2C) -> ESP32 Emisor V3 --[ESP-NOW CCMP, 104 B, ch 6]--> ESP32 Receptor V3 (LEDs/Buzzer + 192.168.4.1)
+                                                                          |
+                                                                          | serial USB NDJSON (principal) · GET /api/estado (respaldo)
+                                                                          v
+                                                              PC / tools/esp32-collector.php
+                                                                          |
+                                                                          | POST /internal/v1/ingest/* (Bearer token)
+                                                                          v
+                                                         Backend PHP + MySQL/MariaDB -> Dashboard web/ + app Android (mobile/)
+```
+
+### 1. Emisor (`firmware/SismoAlert_Integral_V3_Emisor`)
+- **Plataforma y compilación:** ESP32 (`ESP32 Dev Module`, core Espressif `3.3.12`).
+- **Sensor y bus I2C:** MPU6050 en dirección `0x68` (`SDA = GPIO 21`, `SCL = GPIO 22`, reloj `100 kHz`, timeout `50 ms`), leyendo aceleración (±2 g, `16384 LSB/g`) y giroscopio (±250 °/s, `131 LSB/°/s`).
+- **Referencia y detección en borde (`Detector`):**
+  - Calibración inicial con **40 muestras estables** (desviación estándar ≤ `0.02 g` en aceleración y ≤ `3.0 °/s` en giroscopio) para fijar la línea base de 6 ejes.
+  - Cálculo de magnitud de cambio en aceleración (`cambio = sqrt(dx² + dy² + dz²)`): entra a `ALERTA` con `cambio >= 0.12 g` durante 2 muestras consecutivas y retorna a `NORMAL` con `cambio <= 0.06 g` durante 8 muestras consecutivas.
+  - **Diagnóstico remoto del sensor:** si falla `WHO_AM_I` (`0x75 != 0x68`) o la lectura I2C, cambia a `ERROR_SENSOR`, incrementa `erroresI2C`, mantiene activo el enlace ESP-NOW e intenta recuperar el MPU6050 cada `5000 ms`.
+- **Telemetría y eventos confiables:** envía paquetes `DATO` cada `250 ms` (`PERIODO_MS`). Los cambios de estado generan paquetes `EVENTO` en una cola de 8 entradas (hasta 4 intentos separados por `400 ms`, caducidad a `2000 ms`) que esperan `ACK` de aplicación del receptor.
+- **Ubicación persistida:** guarda una sola vez en NVS (`Preferences` namespace `sa_geo_v2`) las coordenadas de demostración (`nodo = 1`, `lat = -17.39779`, `lon = -66.14954`, `radio = 100 m`). No representa GPS en tiempo real.
+
+### 2. Protocolo V3 y enlace radio (`protocolo_v3.h` y `claves_enlace.h`)
+- **Transporte:** ESP-NOW cifrado con CCMP (`PMK_ENLACE` y `LMK_ENLACE` de 16 bytes) en el **canal 6**, con direcciones MAC emparejadas. *Nota de seguridad: no publicar ni exponer las claves reales de `claves_enlace.h` en documentación pública.*
+- **Estructura `Paquete` (104 bytes):** firma `0x5349534D`, `version = 3`, validación estricta de rangos en recepción (`validar()`).
+- **Tipos de mensaje (`Tipo`):** `DATO (1)`, `EVENTO (2)`, `ACK (3)`, `INICIAR_QOS (4)`.
+- **Estados (`EstadoSensor`):** `REFERENCIA (0)`, `NORMAL (1)`, `ALERTA (2)`, `ERROR_SENSOR (3)` (el receptor añade `INICIANDO` y `SIN_ENLACE` cuando vence `VIGENCIA_MS = 2500 ms`).
+- **Banderas (`flags`):** `Q_ACTIVA (1)`, `Q_TERMINADA (2)`, `EVENTO_SIN_ACK (4)`.
+
+### 3. Receptor (`firmware/SismoAlert_Integral_V3_Receptor`)
+- **Red y servidor local:** ESP32 en modo `WIFI_AP_STA` (canal 6), SoftAP `SismoAlert_Offline` (clave `SismoAlert2026`), IP `192.168.4.1/24` y servidor HTTP en puerto `80`.
+- **Señalización física autónoma:**
+  - LED verde (`GPIO 25`): fijo en `NORMAL`, parpadeo cada `250 ms` en `REFERENCIA`.
+  - LED rojo (`GPIO 26`): fijo en `ALERTA`, parpadeo cada `500 ms` en `SIN_ENLACE`, `ERROR_SENSOR` o `INICIANDO`.
+  - Buzzer (`GPIO 33`): pulso de `150 ms` cada `1000 ms` en `ALERTA`.
+- **Procesamiento y deduplicación:** cola de recepción de 48 tramas, conteo de descartes, control por identificador de arranque del emisor (`bootTx`) y `secuencia`, y cola de hasta 16 respuestas `ACK`.
+- **Pruebas QoS desde el panel:** ejecuta ráfagas de **300 solicitudes** (`Q_TOTAL = 300`, ~75 s + 3 s de cierre, timeout de 120 s) midiendo paquetes únicos, duplicados, descartes, errores I2C, PDR (%) y RSSI (medio, mínimo, máximo), además de listar índices faltantes.
+- **Persistencia en NVS (`sa_v3_log`):**
+  - Anillo de **64 eventos** (`INICIO_RECEPTOR`, `CAMBIO_ESTADO`, `ARRANQUE_EMISOR`, `EVENTO_RECIBIDO`, `QOS_INICIO`, `QOS_FIN`, `QOS_INCOMPLETA`, `ERROR_LOCAL_ACK`), guardado cada 30 s cuando hay cambios.
+  - Último resultado completo de prueba QoS (`ResultadoGuardado`), restaurado al reiniciar.
+- **Endpoints HTTP embebidos en el receptor (`192.168.4.1`):**
+  - `GET /`: Panel Integral V3 (`pagina_web.h`), con gráfica local de hasta 240 muestras.
+  - `GET /api/estado`: telemetría actual en JSON (estado, ejes `ax..gz`, `cambio`, RSSI, contadores de eventos/ACK y últimos 8 `puntos`).
+  - `GET /api/qos` y `POST /api/qos/iniciar`: consulta e inicio de la prueba QoS de 300 mensajes.
+  - `GET /qos.csv` y `GET /historial.csv`: exportación directa en CSV.
+  - `GET /api/historial`: historial JSON de los últimos 64 eventos.
+  - `GET /mapa-local.json`: extracto cartográfico offline de OpenStreetMap (ODbL 1.0, centro `-17.39779, -66.14954`) servido en gzip desde `mapa_datos.h`.
+- **Salida serial USB (NDJSON):** la UART USB del receptor emite **un objeto JSON por línea** a `115200` baudios con el estado completo (`estado`, `secuencia`, `rssi`, `cambio`, `antiguedadMs`, ejes, etc.) en cada actualización válida. Es el enlace principal del dashboard; contrato en [`docs/serial-ndjson.md`](docs/serial-ndjson.md). `protocolo_v3.h`, el emisor, los LED y el buzzer no se modifican.
+
+Más detalles de instalación y pruebas físicas en [LEEME del Emisor](firmware/SismoAlert_Integral_V3_Emisor/LEEME.md), [LEEME del Receptor](firmware/SismoAlert_Integral_V3_Receptor/LEEME.md) y [atribución cartográfica](firmware/SismoAlert_Integral_V3_Receptor/FUENTE_Y_LICENCIA.txt).
+
+## Aplicación móvil Android (Flutter)
+
+`mobile/` es una app Flutter para los ocupantes del edificio. No tiene login, registro, recuperación de contraseña ni conexión directa al ESP32: consulta `GET /api/public/status` cada 5 s (timeout 4 s) y al volver a primer plano como fuente autoritativa y respaldo; además recibe notificaciones FCM en segundo plano/terminada y actualizaciones por WebSocket solo en primer plano. Requiere Flutter 3.22+ (Dart 3.4+), Android SDK 34 y JDK 17.
+
+- **Estado:** tarjeta principal de alto contraste con etiqueta e icono grandes; `NORMAL` (azul marino), `ALERTA` (rojo), `ALERTA_MANUAL` (naranja, tolerado por compatibilidad; hoy el backend reporta la manual como `ALERTA`), `SIN_ENLACE` (gris), `REFERENCIA` (azul) y `ERROR_SENSOR` (amarillo); valores desconocidos se muestran como `DESCONOCIDO`. La tarjeta indica conexión, fecha/hora de actualización y, sin red, el último estado guardado.
+- **Interfaz:** rediseño minimalista y plano (sin degradados) sobre fondo blanco `#FFFFFF`, texto oscuro `#111827`, azul marino `#0F172A` como color primario y amarillo `#FACC15`/`#EAB308` como acento. Optimizada para orientación vertical: barra superior con indicador de conexión, tarjetas con borde sutil, navegación inferior de tres pestañas (`Estado`, `Evacuar`, `Info`) y todos los textos visibles en español.
+- **Alarma** (solo `ALERTA`/`ALERTA_MANUAL`): pantalla completa pulsante, sonido local en bucle (`assets/audio/alarm.wav`), vibración nativa intensa (`VibrationEffect`), wake lock y notificación de máxima importancia con intent de pantalla completa (`res/raw/alarm.wav`). «Silenciar en este dispositivo» detiene sonido/vibración/notificación sin cerrar la pantalla roja; un nuevo tipo de alerta la reactiva. «Cómo evacuar» abre el plano sin detener la alarma.
+- **Evacuación:** plano embebido (`assets/images/evacuation_map.png`) con zoom e instrucciones en tarjetas, rotulado como «plano de referencia»; ambos recursos son reemplazables.
+- **Info:** versión, conexión, última actualización, última alerta, estado de las notificaciones push, interruptor para activarlas/desactivarlas y cambio de servidor (la URL por defecto se fija con `--dart-define=API_BASE_URL=...`), además del aviso de monitor experimental.
+- **Sin conexión:** muestra el último estado guardado con fecha (SharedPreferences) y no dispara la sirena por un estado antiguo.
+- **Requisitos del servidor:** HTTPS obligatorio fuera de loopback (`403 HTTPS_REQUIRED`), `Host` exacto según `APP_ORIGIN` (`403 HOST_REJECTED`) y certificado de confianza para el dispositivo. Para laboratorio existe `--dart-define=ALLOW_BAD_CERTS=true`, ignorado en release.
+- **Push y WebSocket:** FCM entrega notificaciones con la app en segundo plano/terminada; el WebSocket independiente (`ws/`) actualiza solo con la app en primer plano. El sondeo cada 5 s sigue siendo la reconciliación autoritativa. `backend/bin/push-worker.php` envía el outbox FCM con reintentos e idempotencia.
+- **Limitación:** FCM y WebSocket son de **mejor esfuerzo** y no garantizan entrega ni puntualidad: dependen de red, certificado, permisos, ahorro de batería/Doze, force-stop y políticas del fabricante. El sondeo solo funciona con la app ejecutándose. Para alertas críticas se requieren las alarmas oficiales, la señalización física del receptor y un plan de evacuación.
+
+Compilación resumida (detalle, firma y solución de problemas en el [manual de la app móvil](mobile/MANUAL_COMPILACION.md)):
+
+```bash
+cd mobile
+flutter pub get
+flutter build apk --release --dart-define=API_BASE_URL=https://192.168.1.50:8443
+```
+
+El APK de release se firma con la clave de depuración para que sea instalable; para distribución formal se configura un keystore propio.
 
 ## Inicio local
 
@@ -24,7 +128,7 @@ El último comando solicita una contraseña propia sin mostrarla y solo funciona
 
 El servidor escucha HTTPS en loopback, puerto 8443; la CA de desarrollo es `.local/tls/ca.crt`. Instale únicamente ese certificado público en el almacén de confianza del navegador de pruebas. No desactive TLS. La interfaz HTTP del puerto 8080 no acepta API ni credenciales. MySQL no publica puertos al host; su red Docker es interna y solo compartida con la API. La cuenta de ejecución tiene SELECT/INSERT/UPDATE/DELETE, no DDL. La instalación/migración usa una cuenta de operador distinta.
 
-`tools/setup.sh` puede repetirse: conserva secretos, certificados, cuentas e historial; aplica la migración inicial 001 y aplica 002 una sola vez según `schema_migrations`. No borre volúmenes para actualizar. Renueve certificados antes de expirar (90 días para el de desarrollo).
+`tools/setup.sh` puede repetirse: conserva secretos, certificados, cuentas e historial; aplica la migración inicial 001 y aplica 002, 003 y 004 una sola vez según `schema_migrations`. Añade `PUSH_TOKEN_KEY` a `.local/runtime.env` si falta. No borre volúmenes para actualizar. Renueve certificados antes de expirar (90 días para el de desarrollo). Las credenciales FCM van en `.local/push.env` o en el gestor de secretos, nunca en Git.
 
 ## Inicio rápido con XAMPP (Windows)
 
@@ -64,8 +168,14 @@ Resultados y límites: [reporte de pruebas](docs/test-report.md). Los 30 minutos
 - `backend/`: API, migración, utilidades locales de administración y retención.
 - `deploy/`: TLS, Compose de pruebas/demo y operación del equipo de apoyo.
 - `tests/`: pruebas de dominio, HTTP/roles/MySQL y navegador.
-- `tools/`: instalación, construcción y empaquetado.
-- `firmware/`: requisitos de integración; los sketches V3 se mantienen en el proyecto de firmware del usuario.
+- `tools/`: instalación, construcción, empaquetado, lector serial USB (`serial-reader.ps1`) y recolector (`esp32-collector.php`).
+- `firmware/`: firmware completo **SismoAlert Integral V3** (`SismoAlert_Integral_V3_Emisor/` y `SismoAlert_Integral_V3_Receptor/` con protocolo V3 de 104 bytes, panel embebido y mapa offline) y notas base en `firmware/README.md`.
+- `mobile/`: app Android Flutter con interfaz minimalista (blanco, azul marino y amarillo) para estado, alarma, vibración, notificación, evacuación e info; consulta `GET /api/public/status`, recibe FCM y usa WebSocket en primer plano. Su manual está en `mobile/MANUAL_COMPILACION.md`.
+- `ws/`: servicio Node independiente que retransmite solo el estado público por WSS a clientes en primer plano; no mantiene peticiones PHP abiertas ni lee tablas privadas.
+- `docs/push-websocket.md`: configuración de Firebase, secretos, endpoints de token, outbox/worker, WSS, pruebas, modelo de amenaza y limitaciones.
+- `xampp/`: esquema SQL (`install.sql`) y guía de despliegue en Apache/MariaDB con Windows (`README.md`).
 - `docs/specification.md`: especificación original entregada por el usuario.
+- `docs/serial-ndjson.md`: contrato estable de la salida serial USB del receptor (NDJSON) y estados de conexión.
+- `docs/test-serial.md`: instrucciones de prueba del enlace serial con los 11 criterios de aceptación.
 
-[Contrato API](docs/api-v1.md) · [Instalación y TLS](deploy/local-server.md) · [Copias y restauración](deploy/backup-restore.md) · [Plan de pruebas físicas](docs/test-plan.md)
+[Contrato API](docs/api-v1.md) · [Push y WebSocket](docs/push-websocket.md) · [Serial NDJSON](docs/serial-ndjson.md) · [Pruebas del enlace serial](docs/test-serial.md) · [App móvil](mobile/MANUAL_COMPILACION.md) · [Instalación y TLS](deploy/local-server.md) · [Copias y restauración](deploy/backup-restore.md) · [Plan de pruebas físicas](docs/test-plan.md)

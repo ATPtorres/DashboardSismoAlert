@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 require __DIR__.'/../src/core.php';
+require __DIR__.'/../src/push.php';
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
 try {
@@ -18,6 +19,9 @@ try {
     $internal=str_starts_with($path,'/internal/');
     if($mutation && !$internal && ($_SERVER['HTTP_ORIGIN']??'')!==$origin) fail(403,'ORIGIN_REJECTED','Origen no permitido.');
     if($path==='/api/v1/public/state' && $method==='GET') reply(publicState());
+    if($path==='/api/public/status' && $method==='GET') reply(publicStatus());
+    if($path==='/api/public/push/token' && $method==='POST') pushRegisterEndpoint();
+    if($path==='/api/public/push/token/revoke' && $method==='POST') pushRevokeEndpoint();
     if($path==='/api/estado') fail(501,'LEGACY_UNAVAILABLE','Adaptador pendiente del JSON real del receptor.');
     if($path==='/api/v1/session' && $method==='POST') {
         $b=body(); noExtra($b,['username','password']); $name=textField($b['username']??null,80); $pass=textField($b['password']??null,128);
@@ -43,7 +47,7 @@ try {
         cookie($token,time()+28800); reply(['csrfToken'=>csrfToken($token),'user'=>['id'=>(string)$u['id'],'username'=>$u['username'],'role'=>$u['role'],'sectors'=>scopes((string)$u['id'])]]);
     }
     if($internal) { require __DIR__.'/../src/ingest.php'; handleInternal($path,$method); }
-    $admin=in_array($path,['/api/v1/info','/api/v1/events','/api/v1/config','/api/v1/users','/api/v1/audit'],true)||str_starts_with($path,'/api/v1/users/')||str_starts_with($path,'/api/v1/export/')||str_starts_with($path,'/api/v1/commands');
+    $admin=in_array($path,['/api/v1/info','/api/v1/events','/api/v1/config','/api/v1/users','/api/v1/audit','/api/v1/manual-alert'],true)||str_starts_with($path,'/api/v1/users/')||str_starts_with($path,'/api/v1/export/')||str_starts_with($path,'/api/v1/commands');
     $u=sessionUser($admin,$mutation);
     if($path==='/api/v1/me' && $method==='GET') reply(['user'=>$u,'csrfToken'=>csrfToken(sessionToken())]);
     if($path==='/api/v1/session' && $method==='DELETE') {
@@ -65,6 +69,46 @@ try {
             if($row) $state['notices'][]=['sectorId'=>$s,'text'=>json_decode($row['payload'],true)['notice']];
         }
         reply($state);
+    }
+    if($path==='/api/v1/telemetry' && $method==='GET') {
+        // Ventana de alta frecuencia para la gráfica: devuelve todas las muestras
+        // persistidas (hasta 4 Hz) en lugar de solo la última lectura.
+        $after=$_GET['after']??'';
+        if(!is_string($after)||($after!==''&&!preg_match('/^\d{1,20}$/D',$after))) fail(400,'INVALID_CURSOR','Cursor inválido.');
+        $initial=$after==='';
+        $items=[];
+        if(count($u['sectors'])===0) reply(['items'=>[],'initial'=>$initial,'nextCursor'=>$after,'windowMs'=>60000,'maxPoints'=>240]);
+        $marks=implode(',',array_fill(0,count($u['sectors']),'?'));
+        $base="FROM telemetry_summaries ts JOIN nodes n ON n.id=ts.node_id JOIN gateways g ON g.id=n.gateway_id
+               WHERE g.active=1 AND g.origin='REAL' AND g.sector_id IN ($marks)
+               AND ts.ingested_at>=DATE_SUB(UTC_TIMESTAMP(3),INTERVAL 65 SECOND)";
+        $params=array_values($u['sectors']);
+        if($initial) {
+            $rows=query("SELECT ts.id,ts.sequence,ts.ingested_at,n.public_id,ts.payload $base ORDER BY ts.id DESC LIMIT 240",$params)->fetchAll();
+            $rows=array_reverse($rows);
+        } else {
+            $params[]=(int)$after;
+            $rows=query("SELECT ts.id,ts.sequence,ts.ingested_at,n.public_id,ts.payload $base AND ts.id>? ORDER BY ts.id ASC LIMIT 300",$params)->fetchAll();
+        }
+        foreach($rows as $r) {
+            $p=json_decode($r['payload'],true);
+            if(!is_array($p)) continue;
+            $axes=is_array($p['accelerationG']??null)?$p['accelerationG']:null;
+            $items[]=[
+                'id'=>(string)$r['id'],
+                'nodeId'=>(string)$r['public_id'],
+                'sequence'=>(int)$r['sequence'],
+                'ingestedAt'=>str_replace(' ','T',$r['ingested_at']).'Z',
+                'valid'=>($p['valid']??false)===true,
+                'axes'=>$axes,
+                'change'=>is_numeric($p['changeG']??null)?(float)$p['changeG']:null,
+                'detectionState'=>$p['detectionState']??null,
+                'link'=>($p['link']??false)===true,
+                'sensorOK'=>($p['sensorOK']??false)===true,
+            ];
+        }
+        $lastId=$items?$items[count($items)-1]['id']:($initial?'0':$after);
+        reply(['items'=>$items,'initial'=>$initial,'nextCursor'=>$lastId,'windowMs'=>60000,'maxPoints'=>240]);
     }
     if($path==='/api/v1/info' && $method==='GET') reply(['apiVersion'=>1,'receiverIntegrated'=>true,'firmwareVersion'=>'SismoAlert Integral V3','capabilities'=>['hardwareCommands'=>false,'windowMetrics'=>false,'legacyAdapter'=>false,'telemetryIngestion'=>true,'espNowV3'=>true],'limits'=>['eventPage'=>50,'batch'=>20,'bodyBytes'=>65536,'chartPoints'=>240],'sectors'=>$u['sectors']]);
     if($path==='/api/v1/users' && $method==='GET') {
@@ -128,8 +172,37 @@ try {
         reply(['items'=>$rows,'timeSource'=>'SERVER_UTC','nextCursor'=>$rows?end($rows)['id']:null]);
     }
     if(($path==='/api/v1/events'||str_starts_with($path,'/api/v1/export/')) && $method==='GET') { require __DIR__.'/../src/history.php'; history($u,$path); }
+    if($path==='/api/v1/manual-alert' && $method==='POST') {
+        $b=body(); noExtra($b,['action','sectorId']);
+        $action=$b['action']??null;
+        if(!in_array($action,['ACTIVAR','FINALIZAR'],true)) fail(400,'INVALID_ACTION','Acción inválida: use ACTIVAR o FINALIZAR.');
+        $s=sector($u,$b['sectorId']??'');
+        $on=$action==='ACTIVAR';
+        $current=manualAlertFor($s);
+        if($current!==null&&$current['active']===$on) reply(['ok'=>true,'active'=>$on,'eventId'=>null,'unchanged'=>true]);
+        $eventId=transaction(function()use($u,$s,$action,$on){
+            $gw=query("SELECT id FROM gateways WHERE sector_id=? AND active=1 AND origin='REAL' ORDER BY id LIMIT 1",[$s])->fetch();
+            if(!$gw) fail(409,'GATEWAY_UNAVAILABLE','No hay receptor aprovisionado para este sector.');
+            $node=query('SELECT id,public_id FROM nodes WHERE gateway_id=? ORDER BY id LIMIT 1',[$gw['id']])->fetch();
+            if(!$node) fail(409,'NODE_UNAVAILABLE','No hay nodo aprovisionado para este sector.');
+            $seq=(int)query('SELECT COALESCE(MAX(sequence),0) FROM events WHERE node_id=?',[$node['id']])->fetchColumn();
+            $id='MANUAL:'.$s.':'.bin2hex(random_bytes(6));
+            $payload=['id'=>$id,'nodeId'=>(string)$node['public_id'],'nodeBootId'=>'manual','sequence'=>$seq+1,
+                'type'=>$action==='ACTIVAR'?'ANOMALIA':'NORMAL','origin'=>'REAL','drill'=>false,
+                'receivedAtGatewayUptimeMs'=>0,'freshness'=>'CURRENT','locationSnapshot'=>null,'profileId'=>null,
+                'timeSource'=>'UNSYNCED','utc'=>null,'manualAction'=>$action,'manualActor'=>(string)$u['id']];
+            query('INSERT INTO events(gateway_id,node_id,node_boot_id,event_id,sequence,type,origin,drill,payload,content_hash) VALUES (?,?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE id=LAST_INSERT_ID(id)',
+                [$gw['id'],$node['id'],'manual',$id,$seq+1,$payload['type'],'REAL',0,json_encode($payload,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES),contentHash($payload)]);
+            query('INSERT INTO manual_alerts(sector_id,active,event_id,updated_at) VALUES (?,?,?,UTC_TIMESTAMP(3)) ON DUPLICATE KEY UPDATE active=VALUES(active),event_id=VALUES(event_id),updated_at=UTC_TIMESTAMP(3)',
+                [$s,$on?1:0,$id]);
+            audit($u['id'],$s,'MANUAL_ALERT',$action);
+            recordPublicStatusTransition('MANUAL:'.$id,'MANUAL',$on);
+            return $id;
+        });
+        reply(['ok'=>true,'active'=>$on,'eventId'=>$eventId]);
+    }
     if(str_starts_with($path,'/api/v1/commands')) fail(501,'CAPABILITY_UNAVAILABLE','El firmware no anuncia comandos autorizados.');
     fail(404,'NOT_FOUND','Ruta no disponible.');
 } catch(ApiError $e) { reply(['error'=>['code'=>$e->errorCode,'message'=>$e->getMessage()]],$e->status); }
 catch(PDOException $e) { error_log('Database operation unavailable: '.$e->getCode()); reply(['error'=>['code'=>'DATA_UNAVAILABLE','message'=>'Servicio de datos no disponible.']],503); }
-catch(Throwable $e) { error_log('API failure: '.get_class($e)); reply(['error'=>['code'=>'INTERNAL_ERROR','message'=>'No se pudo completar la operación.']],500); }
+catch(Throwable $e) { error_log('API failure: '.get_class($e).' '.$e->getMessage().' @'.$e->getFile().':'.$e->getLine()); reply(['error'=>['code'=>'INTERNAL_ERROR','message'=>'No se pudo completar la operación.']],500); }

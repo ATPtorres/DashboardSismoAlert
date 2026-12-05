@@ -3,10 +3,18 @@ export const labels = {
   PERFIL_NO_VALIDO: 'Perfil no válido', NO_DISPONIBLE: 'Detección no disponible', ESPERANDO_DATOS: 'Esperando datos',
   VIGENTE: 'Enlace vigente', DEGRADADO: 'Enlace degradado', SIN_ENLACE: 'Sin enlace',
   OK: 'Operativo', ERROR_SENSOR: 'Falla del sensor', DESCONOCIDO: 'Desconocido', REINICIO: 'Reinicio detectado',
+  RECEPTOR_DESCONECTADO: 'Receptor desconectado', RECEPTOR_RECONECTADO: 'Receptor reconectado',
+  EMISOR_DESCONECTADO: 'Emisor desconectado', EMISOR_RECONECTADO: 'Emisor reconectado',
+  ERROR_COMUNICACION: 'Error de comunicación', SENSOR_CAIDO: 'Sensor con fallo', SENSOR_RECUPERADO: 'Sensor recuperado',
 };
 const nonnegative = x => Number.isSafeInteger(x) && x >= 0;
 export function validLocation(p) {
   return p != null && Number.isFinite(p.latitude) && Math.abs(p.latitude) <= 90 && Number.isFinite(p.longitude) && Math.abs(p.longitude) <= 180;
+}
+// Radio de referencia del nodo (metros). Devuelve null cuando el firmware no lo informa.
+export function locationRadius(p) {
+  const r = p?.radiusM;
+  return Number.isFinite(r) && r > 0 && r <= 1000000 ? r : null;
 }
 export function validateSnapshot(s) {
   if (!s || s.schemaVersion !== 1 || !['REAL', 'SIMULATED'].includes(s.dataOrigin) || !Array.isArray(s.nodes) || s.nodes.length > 20) throw new Error('Contrato de estado desconocido o inválido.');
@@ -37,10 +45,32 @@ export class Timeline {
     const n = state.node; if (!n) { this.gap(at); return; }
     const key = `${snapshot.dataOrigin}/${snapshot.gateway?.bootId}/${n.id}/${n.bootId}`;
     if (key !== this.key) { if (this.key) this.gaps++; this.points = []; this.sequence = null; this.key = key; }
-    if (this.sequence !== null && n.sequence <= this.sequence) { if (!state.axes) this.gap(at); return; }
-    if (this.sequence !== null && (n.sequence !== this.sequence + 1 || at - (this.points.at(-1)?.at ?? at) > 1500)) this.gap(at - 1);
-    this.sequence = n.sequence; this.points.push({at, axes: state.axes}); this.trim(at);
+    const last = this.points.at(-1);
+    if (this.sequence !== null && n.sequence <= this.sequence) {
+      // Secuencia repetida: se ignora. Secuencia menor: el emisor se reinició sin cambiar de arranque.
+      if (n.sequence < this.sequence) { this.points = []; this.sequence = null; this.gaps++; }
+      else { if (!state.axes) this.gap(at); return; }
+    } else if (this.sequence !== null && at - (last?.at ?? at) > 1500) {
+      // Hueco real: más de 1,5 s sin muestras. Un salto de secuencia NO es un hueco:
+      // el emisor publica cada 250 ms y el panel muestrea cada 500 ms, así que la
+      // secuencia avanza de 2 en 2 y la regla anterior cortaba la línea en puntos sueltos.
+      this.gap(at - 1);
+    }
+    this.sequence = n.sequence;
+    const change = state.axes && Number.isFinite(n.measurement?.changeG) ? n.measurement.changeG : null;
+    this.points.push({at, axes: state.axes, change});
+    this.trim(at);
   }
-  gap(at) { if (this.points.length && this.points.at(-1).axes !== null) this.points.push({at, axes: null}); this.trim(at); }
+  gap(at) { if (this.points.length && this.points.at(-1).axes !== null) this.points.push({at, axes: null, change: null}); this.trim(at); }
+  // Inserta una muestra individual procedente del endpoint de alta frecuencia.
+  // Mantiene el orden por secuencia y reutiliza la clave de la sesión del nodo.
+  addSample(at, axes, change, sequence, key = this.key) {
+    if (key && key !== this.key) { if (this.key) this.gaps++; this.points = []; this.sequence = null; this.key = key; }
+    if (Number.isSafeInteger(sequence) && this.sequence !== null && sequence <= this.sequence) return false;
+    if (Number.isSafeInteger(sequence)) this.sequence = sequence;
+    this.points.push({at, axes: axes ?? null, change: Number.isFinite(change) ? change : null});
+    this.trim(at);
+    return true;
+  }
   trim(now) { this.points = this.points.filter(p => now - p.at <= 60000).slice(-240); }
 }

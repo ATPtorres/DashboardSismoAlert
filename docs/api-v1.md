@@ -5,10 +5,14 @@ Mismo origen HTTPS. APP_ORIGIN define Host y Origin exactos. Sin CORS abierto. J
 ## Acceso humano
 
 - `GET /api/v1/public/state`: resumen público sin lecturas privadas, disponibilidad de API/BD y demoEnabled. No expone coordenadas ni diagnóstico.
+- `GET /api/public/status`: estado operativo agregado para futuros integradores, `{"estado":"NORMAL"}` o `{"estado":"ALERTA"}`. `ALERTA` si hay una anomalía vigente del receptor o una alerta general manual activa. Sin cookies, sin sector, sin coordenadas y sin datos de nodo; pensado para un lector externo local, no para sustituir `/api/v1/state`.
+- `POST /api/public/push/token`: registro anónimo de instalación/token FCM. Cuerpo `{installationId,token,platform,appVersion}`; UUID v4, límites por IP/instalación y tope global. El token se guarda cifrado AES-256-GCM y solo se indexa su SHA-256. Responde `{"registered":true}`. No guarda usuario, sector ni ubicación.
+- `POST /api/public/push/token/revoke`: `{installationId,token}`; borra el token y sus entregas pendientes. Idempotente; responde `{"revoked":true}`.
+- WebSocket `WSS /ws` (servicio separado `ws/`): solo primer plano, mensajes `{type:"status",estado,receivedAt}` o `{type:"status-unavailable",receivedAt}`. No sustituye el sondeo. Ver [push y WebSocket](push-websocket.md).
 - `POST /api/v1/session`: `{username,password}`. Origin requerido, HTTPS, máximo diez intentos por IP/5 min. Devuelve user y csrfToken. Cookie `__Host-sismo_session`, Secure, HttpOnly, SameSite=Strict, 8 horas; DB solo conserva SHA-256 del token criptográfico aleatorio de 256 bits.
 - `GET /api/v1/me`: cuenta efectiva y csrfToken. `DELETE /api/v1/session`: revoca la sesión.
 - `POST /api/v1/me/password`: `{currentPassword,password}`; mínimo 12 bytes/máximo 128, Argon2id 64 MiB/3 iteraciones. Revoca todas las sesiones de la cuenta.
-- `GET /api/v1/state`: proyección de telemetría REAL más reciente por nodo de los sectores autorizados, caducidad calculada desde la ingesta, eventos guardados y avisos informativos por sector.
+- `GET /api/v1/state`: proyección de telemetría REAL más reciente por nodo de los sectores autorizados, caducidad calculada desde la ingesta, eventos guardados y avisos informativos por sector. Añade `serialConnection` (enlace USB del receptor) y `manualAlert` (alerta general del administrador).
 
 Todas las mutaciones humanas requieren Origin; salvo login, también cookie válida y `X-CSRF-Token`. Sesiones se revocan al cambiar permisos, contraseña o estado. API/BD caídas fallan cerrado; nunca se conserva autorización en una caché del cliente.
 
@@ -25,6 +29,7 @@ Todas las mutaciones humanas requieren Origin; salvo login, también cookie vál
 | GET `/api/v1/events?sectorId=S01&origin=REAL&type=ANOMALIA&from=2026-01-01&to=2026-01-31&cursor=0&limit=20` | Filtros opcionales por tipo y fecha de ingesta (inclusive); máximo 50, total, nextCursor, lastCursor y cursorDiscontinuity |
 | GET `/api/v1/export/events.csv` o `.json` | Mismos filtros/paginación; exporta una página, no todo el histórico |
 | GET `/api/v1/audit?sectorId=S01&cursor=0` | Páginas de 50 acciones autorizadas con tiempo SERVER_UTC |
+| POST `/api/v1/manual-alert` | `{action:"ACTIVAR"\|"FINALIZAR", sectorId}`; solo ADMINISTRADOR con CSRF. Idempotente: escribe un evento real (`event_id` `MANUAL:...`) y el estado en `manual_alerts` |
 | `/api/v1/commands...` | 501 CAPABILITY_UNAVAILABLE tras comprobar permisos |
 | GET `/api/estado` | 501 LEGACY_UNAVAILABLE, no se inventan campos ni se filtra diagnóstico |
 
@@ -48,6 +53,12 @@ Transacción completa o rollback; identidad `(gateway,node,boot,eventId)` única
 
 `POST /internal/v1/ingest/summaries`: schemaVersion/items, cada registro incluye nodeId,nodeBootId,sequence,origin,drill,receivedAtGatewayUptimeMs,valid,accelerationG `{x,y,z}` en g, detectionState, link, sensorOK, referenceReady, changeG, gyroscopeDps, rssiDbm, eventNumber, confirmedEventNumber, noAck y locationSnapshot. Los campos de diagnóstico V3 son opcionales para mantener compatibilidad con clientes anteriores. El adaptador V3 fija receivedAtGatewayUptimeMs=0 porque el JSON del receptor no expone su uptime; emitterUptimeMs conserva tiempo monotónico del emisor, ageAtObservationMs se deja en cero para preservar idempotencia y ninguno se presenta como UTC. Lectura inválida usa null. Identidad `(node,boot,sequence)`; el recolector consulta nominalmente cada 250 ms y solo ingiere secuencias nuevas. Retención inicial 7 días; eventos/auditoría 90 días. La ingestión de resúmenes de alta frecuencia no crea una entrada de auditoría por cada muestra; los eventos y las acciones administrativas sí se auditan.
 
+`POST /internal/v1/ingest/serial-status`: `{status,port,source,detail}` con `status` limitado a `SIN DISPOSITIVO`, `CONECTADO`, `RECIBIENDO TELEMETRÍA`, `SIN DATOS`, `ERROR DE COMUNICACIÓN` y `source` a `SERIAL` o `HTTP`. UPSERT de una fila por gateway en `gateway_status`; alimenta `serialConnection` de `/api/v1/state`. El texto se sanitiza y se trunca; no modifica telemetría ni eventos.
+
 `POST /internal/v1/authorize`: `{session,operation,sectorId}`. Solo state/diagnostics, con sesión vigente, alcance y rol comprobados en DB; diagnostics requiere administrador. Respuesta no cacheable. No admite comandos ni confía en identidad humana declarada.
 
-Errores principales: 400 entrada/contrato, 401 sesión, 403 permisos/CSRF/origen, 404 ruta, 409 identidad/versión/último admin, 413 cuerpo, 429 login, 501 capacidad no implementada, 503 DB no disponible. No se exponen trazas ni secretos.
+Errores principales: 400 entrada/contrato, 401 sesión, 403 permisos/CSRF/origen, 404 ruta, 409 identidad/versión/último admin, 413 cuerpo, 429 login/registro push, 501 capacidad no implementada, 503 DB/push no disponible. No se exponen trazas ni secretos.
+
+## Notificaciones push
+
+Las transiciones autoritativas `NORMAL`/`ALERTA` de la ingesta y de la alerta manual se registran en `push_outbox` dentro de la misma transacción. `backend/bin/push-worker.php` reclama `push_deliveries`, envía FCM HTTP v1 con reintentos y elimina tokens `UNREGISTERED`. Un replay o una ingesta duplicada no crea otro push por `transition_key` único. El detalle de configuración, payload, worker, WSS y límites está en [push-websocket.md](push-websocket.md).

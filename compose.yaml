@@ -16,7 +16,11 @@ services:
     build:
       context: .
       dockerfile: backend/Dockerfile
-    env_file: .local/runtime.env
+    env_file:
+      - .local/runtime.env
+      # Optional Firebase/service-account values for FCM delivery.
+      - path: .local/push.env
+        required: false
     environment:
       DB_HOST: db
       APP_ORIGIN: https://localhost:8443
@@ -29,6 +33,49 @@ services:
     networks: [database, frontend]
     depends_on:
       db: {condition: service_healthy}
+    restart: unless-stopped
+  push-worker:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    env_file:
+      - .local/runtime.env
+      - path: .local/push.env
+        required: false
+    environment:
+      DB_HOST: db
+    volumes:
+      - ./backend:/app/backend:ro
+    # database for the outbox and frontend for outbound HTTPS to FCM.
+    networks: [database, frontend]
+    depends_on:
+      db: {condition: service_healthy}
+    restart: unless-stopped
+    command: ['php','/app/backend/bin/push-worker.php']
+  ws:
+    build:
+      context: .
+      dockerfile: ws/Dockerfile
+    environment:
+      WS_PORT: '8444'
+      WS_TLS: 'true'
+      WS_TLS_CERT: /run/tls/server.crt
+      WS_TLS_KEY: /run/tls/server.key
+      WS_PATH: /ws
+      APP_ORIGIN: https://localhost:8443
+      STATUS_URL: https://app:8443/api/public/status
+      STATUS_HOST: localhost:8443
+      STATUS_CA: /run/tls/ca.crt
+      STATUS_SERVER_NAME: localhost
+      STATUS_INTERVAL_MS: '5000'
+      WS_MAX_CONNECTIONS: '1000'
+      WS_MAX_PER_IP: '10'
+    ports: ['127.0.0.1:8444:8444']
+    volumes:
+      - ./.local/tls:/run/tls:ro
+    networks: [frontend]
+    depends_on:
+      - app
     restart: unless-stopped
 networks:
   database: {internal: true}

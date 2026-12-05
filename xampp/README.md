@@ -12,7 +12,7 @@ Esta modalidad sirve el mismo panel y la misma API PHP desde Apache + MariaDB in
 
 1. Descarga/clona este repositorio dentro de `C:\\xampp\\htdocs\\DashboardSismoAlert`. No cambies la estructura de carpetas.
 2. Abre el panel de XAMPP e inicia **Apache** y **MySQL**.
-3. Entra a [phpMyAdmin](http://localhost/phpmyadmin), selecciona **Importar** y carga `xampp/install.sql`. Esto crea la base `sismoalert`, las tablas y los índices optimizados. Si ya tenías una instalación anterior, importa una sola vez `backend/migrations/002.sql` para añadir los índices nuevos.
+3. Entra a [phpMyAdmin](http://localhost/phpmyadmin), selecciona **Importar** y carga `xampp/install.sql`. Esto crea la base `sismoalert`, las tablas y los índices optimizados. Si ya tenías una instalación anterior, importa una sola vez `backend/migrations/002.sql` para añadir los índices nuevos, `backend/migrations/003.sql` para `gateway_status` y `manual_alerts`, y `backend/migrations/004.sql` para las tablas de notificaciones push (`device_tokens`, `push_state`, `push_outbox`, `push_deliveries`, `push_rate_limits`). Los archivos son idempotentes y no tocan datos existentes. Para push, añade además `PUSH_TOKEN_KEY` y las credenciales FCM en `backend/config/xampp.local.php` (no versionado); sin ellas la app sigue con sondeo/WebSocket.
 4. Copia `backend/config/xampp.example.php` como `backend/config/xampp.local.php`. Por defecto usa el usuario `root` sin contraseña, que es la configuración inicial habitual de XAMPP. Si tu MariaDB tiene contraseña, actualiza `MYSQL_PASSWORD`. Para un equipo compartido, crea un usuario MariaDB exclusivo y limita su acceso a localhost; no uses root.
 5. Abre [http://localhost/DashboardSismoAlert/](http://localhost/DashboardSismoAlert/).
 
@@ -39,9 +39,9 @@ Cambia `admin` por el nombre que quieras. La contraseña no se escribe en el his
 
 ## Conectar SismoAlert Integral V3 (ESP32)
 
-La integración conserva el panel HTTP que ya sirve el receptor en `http://192.168.4.1/`. El PC consulta `/api/estado` y reenvía las muestras reales a esta API local; el firmware y el enlace ESP-NOW no se modifican.
+La integración conserva el panel HTTP que ya sirve el receptor en `http://192.168.4.1/`, pero el enlace **principal** entre el receptor y el Dashboard es ahora el **cable USB serial** (NDJSON a 115200 baudios). El PC lee el puerto con `tools/serial-reader.ps1`, que detecta el dispositivo automáticamente, y consulta `/api/estado` por Wi-Fi solo como **respaldo automático** cuando no llega telemetría USB. El firmware, el protocolo ESP-NOW, los LED y el buzzer no se modifican. Contrato completo en [`docs/serial-ndjson.md`](../docs/serial-ndjson.md).
 
-1. Conecta el PC a la Wi-Fi `SismoAlert_Offline` del receptor (canal 6). El panel local del ESP32 seguirá disponible en `http://192.168.4.1/`.
+1. Conecta el receptor al PC por su cable USB. Aparece como un puerto COM (por ejemplo `COM6`, *Silicon Labs CP210x USB to UART Bridge*) y el lector lo detecta solo. La conexión a la Wi-Fi `SismoAlert_Offline` (canal 6) solo es necesaria si quieres tener disponible el respaldo automático y el panel local del ESP32 en `http://192.168.4.1/`.
 2. Asegúrate de que `backend/config/xampp.local.php` tenga `'DEMO_ENABLED' => 'false'`.
 3. Abre PowerShell en la raíz del repositorio y aprovisiona el gateway y el nodo:
    ```powershell
@@ -57,8 +57,18 @@ La integración conserva el panel HTTP que ya sirve el receptor en `http://192.1
    ```powershell
    C:\\xampp\\php\\php.exe .\\tools\\esp32-collector.php
    ```
-   Mantén esa ventana abierta. Consulta `http://localhost/DashboardSismoAlert/`, inicia sesión y abre el panel. Al llegar la primera muestra nueva, el estado y la gráfica mostrarán telemetría REAL y los eventos confirmados se guardarán en MySQL.
+   Arranca en modo `serial` (principal) con respaldo WiFi automático tras 8 s sin datos; puedes forzar el modo antiguo con `--source http`. Mantén esa ventana abierta. **No abras a la vez el Monitor serie de Arduino IDE en el mismo COM:** el puerto es exclusivo. Consulta `http://localhost/DashboardSismoAlert/`, inicia sesión como administrador y abre el panel: la franja superior muestra el estado de conexión del enlace y las tarjetas muestran el estado del receptor, la última telemetría, RSSI e intensidad. Al llegar la primera muestra nueva, el estado y las gráficas mostrarán telemetría REAL y los eventos confirmados se guardarán en MySQL.
 6. Si reinicias el PC o quieres iniciar el recolector automáticamente, configura posteriormente una tarea de Windows que ejecute ese mismo comando al iniciar sesión.
+
+### Qué verás en el Dashboard
+
+- **Franja de conexión** con los cinco estados: `SIN DISPOSITIVO`, `CONECTADO`, `RECIBIENDO TELEMETRÍA`, `SIN DATOS`, `ERROR DE COMUNICACIÓN`, más el puerto y la fuente activa (USB o respaldo WiFi).
+- **Estado del receptor:** `NORMAL`, `REFERENCIA`, `ALERTA`, `ERROR_SENSOR` o `SIN_ENLACE`.
+- **Última telemetría:** fecha y hora de recepción, RSSI en dBm y intensidad de vibración en g.
+- **Alerta general (solo administrador):** los botones `ACTIVAR ALERTA GENERAL` y `FINALIZAR ALERTA` guardan un evento real en el historial y hacen que `GET /api/public/status` devuelva `{"estado":"ALERTA"}`.
+- **Historial y gráficas:** filtros por tipo/fecha, exportación CSV, gráfica de aceleración e intensidad (umbral 0,12 g) y eventos recientes.
+
+La API pública preparada para futuros integradores es `GET http://localhost/DashboardSismoAlert/api/public/status` y solo devuelve `{"estado":"NORMAL"}` o `{"estado":"ALERTA"}`.
 
 El recolector consulta el endpoint V3 cada 250 ms, pero solo inserta una fila por secuencia nueva. La ingestión de telemetría de alta frecuencia no genera una fila de auditoría por muestra; se conserva auditoría para eventos y acciones administrativas, evitando que la tabla de auditoría crezca cuatro registros por segundo; los reintentos de la misma secuencia son idempotentes. La edad de la última muestra se calcula desde la hora de ingesta del servidor y caduca a los 2,5 s. El campo `receivedAtGatewayUptimeMs` queda en cero porque este firmware no expone el uptime del receptor; `emitterUptimeMs` conserva el reloj monotónico real del emisor. No se inventa una fecha UTC de medición.
 

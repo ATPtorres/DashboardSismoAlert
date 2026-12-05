@@ -1,20 +1,34 @@
 import {Api, Poller} from './api/client.js';
-import {validateSnapshot, deriveState, labels, Timeline, validLocation} from './domain/state.js';
+import {validateSnapshot, deriveState, labels, Timeline, validLocation, locationRadius} from './domain/state.js';
 import {EventStore} from './domain/events.js';
-import {drawChart} from './ui/chart.js';
+import {drawChart, drawChangeChart} from './ui/chart.js';
 import {LocalMap} from './ui/map.js';
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const text=(id,value)=>$(id).textContent=value;
 const api=new Api();
 let user=null,snapshot=null,receivedAt=0,receiver=false,demo=null,demoAllowed=false,paused=false,pauseAt=0,timeline=new Timeline(),events=new EventStore(),configVersion=0,historyCursor='0',nextCursor=null,auditCursor='0',lastError='',previousGateway=null;
+let telemetryCursor='',commState=null,anomalyShown=false,anomalyNormalTicks=0;
+const dialogQueue=[];let dialogCurrent=null,dialogCountdownTimer=null,dialogRestoreFocus=null;
 const map=new LocalMap($('#map'),$('#map-message'),$('#map-attribution'));map.load();
 function feedback(message,error=true){const box=$('#feedback');box.textContent=message;box.hidden=!message;box.classList.toggle('error',error);}
+// Puerta de autenticación: sin sesión válida el navegador solo ve el login.
+// La clase 'unauthenticated' la aplica/retira el CSS de web/styles/app.css.
+function applyAuthGate(){
+  const authed=!!user;
+  document.body.classList.toggle('unauthenticated',!authed);
+  if(!authed){
+    poller.stop();
+    if(!demo){snapshot=null;receiver=false;timeline=new Timeline();events=new EventStore();renderEvents();}
+  }
+  return authed;
+}
 function empty(el,title,detail){const box=document.createElement('div');box.className='empty-events';const strong=document.createElement('strong');strong.textContent=title;box.append(strong,document.createTextNode(detail));el.replaceChildren(box);}
-function clearPrivate(){user=null;api.csrf=null;if(!demo){snapshot=null;receiver=false;timeline=new Timeline();events=new EventStore();renderEvents();}for(const id of ['#users-list','#history-results','#history-summary','#diagnostic-output','#audit-results','#published-notices'])$(id).replaceChildren();$('#config-form').reset();configVersion=0;updateAccount();}
-async function request(path,options){try{return await api.request(path,options)}catch(e){if([401,503].includes(e.status)){clearPrivate();if(!['panel','eventos','ayuda','cuenta'].includes(location.hash.slice(2)))location.hash='/cuenta';}throw e;}}
+function clearPrivate(){user=null;api.csrf=null;telemetryCursor='';commState=null;anomalyShown=false;anomalyNormalTicks=0;if(!demo){snapshot=null;receiver=false;timeline=new Timeline();events=new EventStore();renderEvents();}for(const id of ['#users-list','#history-results','#history-summary','#diagnostic-output','#audit-results','#published-notices'])$(id).replaceChildren();$('#config-form').reset();configVersion=0;updateAccount();}
+async function request(path,options){try{return await api.request(path,options)}catch(e){if(e.status===401){clearPrivate();applyAuthGate();if(location.hash.slice(2)!=='cuenta')location.hash='/cuenta';}throw e;}}
 function updateAccount(){
   $$('[data-admin]').forEach(el=>el.hidden=user?.role!=='ADMINISTRADOR');
   text('#account-button',user?user.username+' →':'Acceder →');
+  text('#account-title',user?'Tu cuenta':'Iniciar sesión');
   $('#login-form').hidden=!!user;$('#profile-card').hidden=!user;
   if(user){text('#profile-name',user.username);text('#profile-role',`${user.role} · Sectores: ${user.sectors.join(', ')}`);}
   $$('.sector-select').forEach(select=>{const old=select.value;select.replaceChildren(...(user?.sectors??[]).map(s=>{const o=document.createElement('option');o.value=s;o.textContent=s;return o}));if(user?.sectors.includes(old))select.value=old;});
@@ -24,6 +38,40 @@ function eventRows(el,items){
   const rows=items.map(e=>{const row=document.createElement('div');row.className='event-row';const mark=document.createElement('span');mark.className='event-mark';mark.textContent=e.type==='ANOMALIA'?'!':'↻';mark.setAttribute('aria-hidden','true');const body=document.createElement('div'),title=document.createElement('strong'),detail=document.createElement('p'),time=document.createElement('small');title.textContent=labels[e.type]??e.type;detail.textContent=`Nodo ${e.nodeId} · ${e.origin==='SIMULATED'?'SIMULADO':'REAL'} · ${e.freshness==='CURRENT'?'vigencia al recibir':'histórico / vigencia desconocida'}`;time.textContent=`Observado hace ${Math.max(0,Math.floor((performance.now()-e.observedAt)/1000))} s`;body.append(title,detail);row.append(mark,body,time);return row;});el.replaceChildren(...rows);
 }
 function renderEvents(){eventRows($('#recent-events'),events.items.slice(0,3));eventRows($('#all-events'),events.items);text('#event-count',String(events.items.length));}
+const dateTimeFormat=new Intl.DateTimeFormat('es-BO',{dateStyle:'short',timeStyle:'medium',timeZone:'America/La_Paz'});
+const formatDateTime=iso=>{const d=new Date(iso);return Number.isNaN(d.getTime())?'—':dateTimeFormat.format(d);};
+const SERIAL_TONES={'RECIBIENDO TELEMETRÍA':'ok','CONECTADO':'busy','SIN DATOS':'warn','SIN DISPOSITIVO':'neutral','ERROR DE COMUNICACIÓN':'bad'};
+function serialInfo(){
+  if(demo) return {status:'SIN DISPOSITIVO',detail:'Modo simulación · sin hardware conectado.',port:null,source:'SERIAL',tone:'neutral'};
+  const s=snapshot?.serialConnection;
+  if(!s?.status) return {status:'SIN DISPOSITIVO',detail:'Sin reporte del colector serial.',port:null,source:'SERIAL',tone:'neutral'};
+  const stale=Number.isFinite(s.ageMs)&&s.ageMs>15000;
+  // El colector solo publica cuando cambia el estado del enlace. Un latido viejo no
+  // significa desconexión si la telemetría del nodo sigue llegando por ese enlace.
+  const rxAge=snapshot?.nodes?.[0]?.lastRxAgeMs;
+  const telemetryLive=Number.isFinite(rxAge)&&rxAge<3000;
+  const status=stale&&!telemetryLive?'SIN DATOS':s.status;
+  const detail=stale&&telemetryLive
+    ? `Telemetría activa; último reporte del colector hace ${Math.round(s.ageMs/1000)} s.`
+    : stale?`Sin reporte del colector serial desde hace ${Math.round(s.ageMs/1000)} s.`:(s.detail||'');
+  return {status,detail,port:s.port,source:s.source||'SERIAL',tone:SERIAL_TONES[status]||'neutral'};
+}
+const RECEPTOR_NOTES={
+  NORMAL:'Sensor estable; sin vibración fuera del umbral configurado.',
+  REFERENCIA:'Calibrando o sin referencia válida aún.',
+  ALERTA:'Vibración por encima del umbral de entrada de 0,12 g.',
+  ERROR_SENSOR:'Falla reportada por el MPU6050 del emisor.',
+  SIN_ENLACE:'Sin datos vigentes del emisor o sin telemetría.',
+};
+function receptorState(){
+  const state=deriveState(snapshot,receivedAt,performance.now(),receiver);
+  if(!state.node||state.link==='SIN_ENLACE') return 'SIN_ENLACE';
+  if(state.sensor==='ERROR_SENSOR') return 'ERROR_SENSOR';
+  if(['CALIBRANDO','PERFIL_NO_VALIDO'].includes(state.detection)) return 'REFERENCIA';
+  if(state.detection==='ANOMALIA') return 'ALERTA';
+  if(state.detection==='NORMAL') return 'NORMAL';
+  return 'SIN_ENLACE';
+}
 function applySnapshot(data){
   validateSnapshot(data);
   if(data.dataOrigin!== (demo?'SIMULATED':'REAL'))throw new Error('Origen de datos inesperado; no se mezclaron las lecturas.');
@@ -40,10 +88,131 @@ function applySnapshot(data){
   const notices=(data.notices??[]).slice(0,20).map(n=>{const p=document.createElement('p');p.textContent=`${n.sectorId}: ${n.text}`;return p;});$('#published-notices').replaceChildren(...notices);
   renderEvents();render();
 }
-const poller=new Poller(async signal=>demo?demo.snapshot():request(user?'/api/v1/state':'/api/v1/public/state',{signal}),applySnapshot,e=>{receiver=false;lastError=e.name==='AbortError'?'Tiempo de respuesta agotado':e.message;timeline.gap(performance.now());render();});
+// --- Avisos emergentes -------------------------------------------------------
+function queueDialog(config){dialogQueue.push(config);pumpDialog();}
+function pumpDialog(){
+  if(dialogCurrent||!dialogQueue.length)return;
+  dialogCurrent=dialogQueue.shift();
+  const d=dialogCurrent;
+  $('#dialog-eyebrow').textContent=d.eyebrow||'AVISO';
+  $('#dialog-title').textContent=d.title||'';
+  $('#dialog-message').textContent=d.message||'';
+  const primary=$('#dialog-primary'),secondary=$('#dialog-secondary'),close=$('#dialog-close');
+  primary.hidden=!d.primaryLabel;secondary.hidden=!d.secondaryLabel;close.hidden=!d.closeLabel;
+  primary.textContent=d.primaryLabel||'';secondary.textContent=d.secondaryLabel||'';close.textContent=d.closeLabel||'Entendido';
+  const counted=Number.isFinite(d.seconds)&&d.seconds>0;
+  $('#dialog-countdown').hidden=!counted;
+  $('#dialog-countdown-value').textContent=counted?String(d.seconds):'';
+  dialogRestoreFocus=document.activeElement;
+  $('#dialog-backdrop').hidden=false;
+  (primary.hidden?secondary:primary).focus();
+  if(counted){
+    let remaining=d.seconds;
+    dialogCountdownTimer=setInterval(()=>{
+      remaining--;
+      $('#dialog-countdown-value').textContent=String(Math.max(0,remaining));
+      if(remaining<=0)finishDialog('timeout');
+    },1000);
+  }
+}
+function finishDialog(action){
+  if(!dialogCurrent)return;
+  const d=dialogCurrent;
+  clearInterval(dialogCountdownTimer);dialogCountdownTimer=null;dialogCurrent=null;
+  $('#dialog-backdrop').hidden=true;
+  dialogRestoreFocus?.focus?.();dialogRestoreFocus=null;
+  if(action==='primary')d.onPrimary?.();
+  else if(action==='secondary')d.onSecondary?.();
+  else if(action==='close')d.onClose?.();
+  else if(action==='timeout')d.onTimeout?.();
+  pumpDialog();
+}
+$('#dialog-primary').addEventListener('click',()=>finishDialog('primary'));
+$('#dialog-secondary').addEventListener('click',()=>finishDialog('secondary'));
+$('#dialog-close').addEventListener('click',()=>finishDialog('close'));
+async function activateGeneralAlert(auto=false){
+  try{
+    await setManualAlert('ACTIVAR');
+    if(auto)feedback('Vibración detectada: alerta general activada automáticamente tras 15 s sin respuesta.',false);
+  }catch(e){feedback('No se pudo activar la alerta general: '+e.message);}
+}
+function queueAnomalyDialog(nodeId){
+  queueDialog({eyebrow:'VIBRACIÓN DETECTADA',title:`Vibración detectada del Nodo ${nodeId}, ¿activar alarmas?`,
+    message:'Si no eliges una opción en 15 segundos, la alerta general se activará automáticamente.',
+    seconds:15,primaryLabel:'Activar alerta general',secondaryLabel:'Esperar',
+    onPrimary:()=>activateGeneralAlert(false),onTimeout:()=>activateGeneralAlert(true)});
+}
+function queueCommDialog(title,message){queueDialog({eyebrow:'ESTADO DE COMUNICACIÓN',title,message,closeLabel:'Entendido'});}
+function monitorAnomaly(state){
+  if(demo||!user)return;
+  const anomalous=state.detection==='ANOMALIA';
+  if(anomalous&&!anomalyShown){
+    anomalyShown=true;anomalyNormalTicks=0;
+    if(user.role==='ADMINISTRADOR')queueAnomalyDialog(state.node?.id??'1');
+  }else if(!anomalous){
+    anomalyNormalTicks++;
+    if(anomalyNormalTicks>=4){anomalyShown=false;anomalyNormalTicks=0;}
+  }else anomalyNormalTicks=0;
+}
+function monitorComms(state){
+  if(demo||!user)return;
+  const live=snapshot?.nodes?.length>0;
+  const serial=serialInfo().status,link=state.link,sensor=state.sensor;
+  if(commState===null){if(live)commState={serial,link,sensor};return;}
+  const bad=['SIN DISPOSITIVO','SIN DATOS','ERROR DE COMUNICACIÓN'];
+  if(serial!==commState.serial){
+    if(serial==='ERROR DE COMUNICACIÓN')queueCommDialog('Error de comunicación','El enlace serial con el receptor reporta errores. Revisa el cable USB y el puerto COM6.');
+    else if(bad.includes(serial))queueCommDialog('Receptor desconectado, requiere revisión',`El dashboard dejó de recibir el enlace serial (${serial}). Revisa la conexión USB del receptor.`);
+    else if(['RECIBIENDO TELEMETRÍA','CONECTADO'].includes(serial)&&bad.includes(commState.serial))queueCommDialog('Receptor reconectado','El enlace serial volvió a recibir telemetría.');
+  }
+  const receiving=['RECIBIENDO TELEMETRÍA','CONECTADO'].includes(serial);
+  if(link!==commState.link&&receiving){
+    if(link==='SIN_ENLACE')queueCommDialog('Emisor desconectado, requiere revisión','El receptor no recibe datos del emisor. Revisa la alimentación y el enlace ESP-NOW.');
+    else if(link==='VIGENTE'&&commState.link==='SIN_ENLACE')queueCommDialog('Emisor reconectado','El receptor vuelve a recibir telemetría del emisor.');
+  }
+  if(sensor!==commState.sensor){
+    if(sensor==='ERROR_SENSOR')queueCommDialog('Sensor con fallo, requiere revisión','El MPU6050 reporta error de lectura. La detección está suspendida.');
+    else if(sensor==='OK'&&commState.sensor==='ERROR_SENSOR')queueCommDialog('Sensor recuperado','El sensor vuelve a reportar lecturas válidas.');
+  }
+  commState={serial,link,sensor};
+}
+// --- Telemetría de alta frecuencia ------------------------------------------
+function applyTelemetry(batch,initial=false){
+  if(!batch?.items?.length||!snapshot?.nodes?.length)return;
+  const n=snapshot.nodes[0];
+  const key=`${snapshot.dataOrigin}/${snapshot.gateway?.bootId}/${n.id}/${n.bootId}`;
+  if(initial){timeline.points=[];timeline.sequence=null;timeline.key=key;}
+  const now=performance.now();
+  const times=batch.items.map(i=>Date.parse(i.ingestedAt)).filter(Number.isFinite);
+  const ref=times.length?Math.max(...times):Date.now();
+  for(const item of batch.items){
+    if(item.nodeId!==undefined&&String(item.nodeId)!==String(n.id))continue;
+    const t=Date.parse(item.ingestedAt);
+    if(!Number.isFinite(t))continue;
+    const at=now-Math.max(0,ref-t);
+    if(now-at>59000)continue;
+    const axes=item.valid&&item.axes?{x:item.axes.x,y:item.axes.y,z:item.axes.z}:null;
+    timeline.addSample(at,axes,item.change,item.sequence,key);
+  }
+}
+async function fetchLive(signal){
+  if(demo)return {state:demo.snapshot(),tele:null};
+  const stateRequest=request(user?'/api/v1/state':'/api/v1/public/state',{signal});
+  const teleRequest=user?request('/api/v1/telemetry?after='+encodeURIComponent(telemetryCursor),{signal})
+    .then(t=>{telemetryCursor=t.nextCursor||telemetryCursor;return t;})
+    .catch(e=>{if(e.status===401)throw e;return null;}):Promise.resolve(null);
+  const [state,tele]=await Promise.all([stateRequest,teleRequest]);
+  return {state,tele};
+}
+function applyLive({state,tele}){
+  if(tele?.initial){applySnapshot(state);applyTelemetry(tele,true);render();}
+  else {applyTelemetry(tele,false);applySnapshot(state);}
+}
+const poller=new Poller(fetchLive,applyLive,e=>{receiver=false;lastError=e.name==='AbortError'?'Tiempo de respuesta agotado':e.message;timeline.gap(performance.now());render();});
 function render(){
   const now=performance.now(),state=deriveState(snapshot,receivedAt,now,receiver),n=state.node;
   if(!state.axes&&!paused)timeline.gap(now);timeline.trim(paused?pauseAt:now);
+  monitorAnomaly(state);monitorComms(state);
   text('#receiver-label',demo?'Receptor simulado':n?(state.link==='SIN_ENLACE'?'Receptor sin enlace reciente':'Receptor ESP32 · telemetría recibida'):snapshot?.services?.database==='AVAILABLE'?'Esperando primera lectura del ESP32':'Servicio local no disponible');
   text('#last-update',snapshot?.nodes?.length?lastError||'Lectura real recibida · vigencia supervisada':lastError||'Esperando el primer paquete del ESP32');
   text('#origin-badge',demo?'SIMULACIÓN ACTIVA':n?'REAL':'REAL · SIN DATOS');$('#origin-badge').classList.toggle('simulated',!!demo);
@@ -52,21 +221,58 @@ function render(){
   text('#detection-description',state.detection==='NORMAL'?'Bajo el criterio configurado; no significa seguridad.':state.sensor==='ERROR_SENSOR'?'Detección suspendida por falla del sensor.':state.link==='SIN_ENLACE'?'Lecturas vencidas. Estado actual desconocido.':n?'La decisión corresponde al emisor.':'Aún no hay una lectura válida.');
   text('#detection-origin',`Origen: ${demo?'SIMULADO':'REAL'}${n?.drill?' · SIMULACRO':''}`);text('#link-value',labels[state.link]);text('#sensor-value',labels[state.sensor]);
   text('#node-label',n?`Nodo ${n.id}${demo?' · simulado':''}`:'Ningún nodo recibido');text('#age-value',state.ageMs===null?'— s':`${(state.ageMs/1000).toFixed(1)} s`);text('#age-description',n?`Vencimiento: ${n.staleAfterMs/1000} s · recepción`:'Desde la última recepción');
+  const si=serialInfo();
+  for(const el of [$('#serial-badge'),$('#serial-state')]){el.textContent=si.status;el.className='pill '+si.tone;}
+  text('#serial-detail',si.detail||'Sin detalle adicional.');
+  text('#serial-port',`Puerto: ${si.port||'—'} · fuente: ${si.source==='HTTP'?'WiFi respaldo':'USB serial'}`);
+  const manualActive=snapshot?.manualAlert?.active===true;
+  const receptor=manualActive?'ALERTA':receptorState();
+  text('#receptor-value',receptor);$('#receptor-value').classList.toggle('danger-text',receptor==='ALERTA');
+  text('#receptor-description',manualActive?'ALERTA GENERAL activada por el administrador.':RECEPTOR_NOTES[receptor]);
+  text('#telemetry-time',n?.receivedAtUtc?formatDateTime(n.receivedAtUtc):'—');
+  text('#telemetry-note',n?.receivedAtUtc?'Recepción en la PC · hora Bolivia':'Sin telemetría recibida');
+  const rssi=n?.measurement?.rssiDbm,change=n?.measurement?.changeG;
+  text('#intensity-value',Number.isFinite(change)?`${change.toFixed(3)} g`:'—');
+  text('#intensity-note',`RSSI ${Number.isFinite(rssi)?rssi+' dBm':'—'} · secuencia ${n?n.sequence:'—'} · evento ${n?.diagnostics?.eventNumber??'—'}`);
+  text('#rssi',Number.isFinite(rssi)?String(rssi):'—');
+  text('#intensity',Number.isFinite(change)?change.toFixed(3):'—');
+  const showManual=user?.role==='ADMINISTRADOR'&&!demo;
+  $('#manual-alert-bar').hidden=!showManual;
+  if(showManual){
+    $('#manual-alert-bar').classList.toggle('active',manualActive);
+    text('#manual-alert-state',manualActive?`Alerta general ACTIVA${snapshot.manualAlert.updatedAt?' · '+formatDateTime(snapshot.manualAlert.updatedAt):''}. Se registra como evento real en el historial.`:'Sin alerta manual activa. Se comporta igual que una alerta real.');
+    $('#manual-alert-on').disabled=manualActive;$('#manual-alert-off').disabled=!manualActive;
+  }
+  if(manualActive){
+    text('#detection-value','ALERTA GENERAL');$('#detection-value').classList.add('danger-text');
+    text('#detection-description','Alerta general activada por el administrador; se comporta como una alerta real.');
+  }
   for(const axis of ['x','y','z'])text('#axis-'+axis,state.axes?state.axes[axis].toFixed(3):'—');
   const metrics=snapshot?.capabilities?.windowMetrics&&state.axes&&n?.measurement?.windowMs&&n?.calibration?.profileId;
   text('#rms',metrics?`${Number.isFinite(n.measurement.rmsG)?n.measurement.rmsG.toFixed(3):'—'} / ${Number.isFinite(n.measurement.peakG)?n.measurement.peakG.toFixed(3):'—'}`:'— / —');
-  $('#chart-empty').hidden=timeline.points.some(p=>p.axes);text('#chart-status',paused?'PAUSADA':timeline.points.some(p=>p.axes)?`60 s · ${demo?'SIMULADO':'REAL'}`:'Sin muestras');
+  const liveSamples=timeline.points.filter(p=>p.axes).length;
+  $('#chart-empty').hidden=timeline.points.some(p=>p.axes);text('#chart-status',paused?'PAUSADA':timeline.points.some(p=>p.axes)?`60 s · ${liveSamples} muestras · ${demo?'SIMULADO':'REAL'}`:'Sin muestras');
   drawChart($('#chart'),timeline.points,paused?pauseAt:now);
-  const loc=n?.location;map.setLocation(loc);
-  text('#location-name',validLocation(loc)?(demo?'Nodo simulado 1':'Ubicación publicada'):'Ubicación no disponible');
-  text('#coordinates',validLocation(loc)?`${loc.latitude.toFixed(5)}, ${loc.longitude.toFixed(5)}`:'No se han recibido coordenadas.');
-  text('#location-note',`${state.link==='SIN_ENLACE'?'Última posición conocida. ':''}Posición configurada, no GPS. ${loc?.physicalInstallationVerified?'Instalación reportada por el dispositivo.':'Instalación no verificada.'}`);
-  $('#active-alert').hidden=!events.active;
-  if(events.active){text('#alert-title',state.detection==='ANOMALIA'?'Vibración anómala detectada':'Última anomalía · ya no se acredita vigencia');text('#alert-detail',`Nodo ${events.active.nodeId} · ${events.active.origin==='SIMULATED'?'SIMULADO':'REAL'}. Cerrar no controla el buzzer ni confirma recuperación.`);}
+  const hasChange=timeline.points.some(p=>Number.isFinite(p.change));
+  $('#change-empty').hidden=hasChange;
+  text('#change-status',paused?'PAUSADA':hasChange?`60 s · ${timeline.points.filter(p=>Number.isFinite(p.change)).length} muestras · ${demo?'SIMULADO':'REAL'}`:'Sin muestras');
+  drawChangeChart($('#chart-change'),timeline.points,paused?pauseAt:now);
+  const loc=n?.location,locOk=validLocation(loc),radius=locationRadius(loc);
+  map.setLocation(loc);
+  $('#coordinates').classList.toggle('coordinates-error',!locOk);
+  text('#location-name',locOk?(demo?'Nodo simulado 1':'Nodo 1 · posición publicada'):'Ubicación no válida');
+  text('#coordinates',locOk?`${loc.latitude.toFixed(5)}, ${loc.longitude.toFixed(5)}${radius?` · radio ${Math.round(radius)} m`:''}`:'Coordenadas ausentes o fuera de rango en la telemetría.');
+  text('#location-note',!locOk?'Sin coordenadas válidas: revisa la emisión del receptor (latitud / longitud).':`${state.link==='SIN_ENLACE'?'Última posición conocida. ':''}Radio de referencia ${radius?Math.round(radius)+' m':'no informado por el firmware'} · posición configurada, no GPS. ${loc?.physicalInstallationVerified?'Instalación reportada por el dispositivo.':'Instalación no verificada.'}`);
+  const showAlert=events.active||manualActive;
+  $('#active-alert').hidden=!showAlert;
+  if(manualActive){text('#alert-title','ALERTA GENERAL ACTIVA');text('#alert-detail','Activada por el administrador. Se registra en el historial y en la API pública de estado. Cerrar solo la oculta en esta pantalla.');}
+  else if(events.active){text('#alert-title',state.detection==='ANOMALIA'?'Vibración anómala detectada':'Última anomalía · ya no se acredita vigencia');text('#alert-detail',`Nodo ${events.active.nodeId} · ${events.active.origin==='SIMULATED'?'SIMULADO':'REAL'}. Cerrar no controla el buzzer ni confirma recuperación.`);}
 }
 const titles={panel:'Vista general',eventos:'Avisos recientes',simulacion:'Simulación',cuenta:'Mi cuenta',diagnostico:'Diagnóstico',historial:'Historial',cuentas:'Cuentas',configuracion:'Configuración',auditoria:'Auditoría',ayuda:'Acerca del sistema'};
 async function route(){
   let page=location.hash.slice(2)||'panel';if(!titles[page])page='panel';
+  // Sin sesión solo existe la pantalla de login: nunca se renderiza monitoreo.
+  if(!user){page='cuenta';$$('[data-view]').forEach(el=>el.hidden=el.dataset.view!=='cuenta');text('#page-title','Iniciar sesión');return;}
   if(['diagnostico','historial','cuentas','configuracion','auditoria'].includes(page)&&user?.role!=='ADMINISTRADOR'){page='cuenta';feedback('Acceso de administrador requerido.');}
   if(page==='simulacion'&&!demoAllowed){page='panel';feedback('La simulación está desactivada en esta instalación.');location.hash='/panel';}
   $$('[data-view]').forEach(el=>el.hidden=el.dataset.view!==page);$$('[data-page]').forEach(el=>el.classList.toggle('active',el.dataset.page===page));text('#page-title',titles[page]);
@@ -74,17 +280,27 @@ async function route(){
 }
 function bind(id,event,handler){$(id).addEventListener(event,async e=>{try{await handler(e)}catch(error){feedback(error.message)}});}
 bind('#account-button','click',()=>location.hash='/cuenta');
-bind('#login-form','submit',async e=>{e.preventDefault();const body=Object.fromEntries(new FormData(e.target));const r=await request('/api/v1/session',{method:'POST',body});api.csrf=r.csrfToken;user=r.user;e.target.reset();updateAccount();feedback('');location.hash='/panel';});
-bind('#logout','click',async()=>{await request('/api/v1/session',{method:'DELETE'});clearPrivate();snapshot=null;timeline=new Timeline();events=new EventStore();renderEvents();location.hash='/panel';});
+bind('#login-form','submit',async e=>{e.preventDefault();const body=Object.fromEntries(new FormData(e.target));const r=await request('/api/v1/session',{method:'POST',body});api.csrf=r.csrfToken;user=r.user;e.target.reset();applyAuthGate();updateAccount();feedback('');const before=location.hash;location.hash='/panel';if(before===location.hash)await route();poller.start();});
+bind('#logout','click',async()=>{await request('/api/v1/session',{method:'DELETE'});clearPrivate();applyAuthGate();renderEvents();feedback('Sesión cerrada.',false);const before=location.hash;location.hash='/cuenta';if(before===location.hash)await route();});
 bind('#password-form','submit',async e=>{e.preventDefault();await request('/api/v1/me/password',{method:'POST',body:Object.fromEntries(new FormData(e.target))});e.target.reset();clearPrivate();feedback('Contraseña actualizada. Vuelva a iniciar sesión.',false);});
 bind('#dismiss-alert','click',()=>{events.dismiss();render();});
+async function setManualAlert(action){
+  const sectorId=user?.sectors?.[0];
+  if(!sectorId) throw new Error('La cuenta no tiene un sector autorizado.');
+  await request('/api/v1/manual-alert',{method:'POST',body:{action,sectorId}});
+  feedback(action==='ACTIVAR'?'Alerta general activada y registrada en el historial.':'Alerta general finalizada y registrada en el historial.',false);
+  render();
+}
+bind('#manual-alert-on','click',()=>setManualAlert('ACTIVAR'));
+bind('#manual-alert-off','click',()=>setManualAlert('FINALIZAR'));
 bind('#pause-chart','click',()=>{paused=!paused;if(paused)pauseAt=performance.now();else timeline.gap(performance.now());text('#pause-chart',paused?'▶':'❚❚');$('#pause-chart').setAttribute('aria-label',paused?'Reanudar gráfica':'Pausar gráfica');render();});
 bind('#map-zoom-in','click',()=>map.zoomBy(1.5));bind('#map-zoom-out','click',()=>map.zoomBy(1/1.5));bind('#map-center','click',()=>map.center());
 async function switchDemo(on){
   if(on&&!demoAllowed)throw new Error('La simulación está desactivada en esta instalación.');
   poller.stop();
   if(on){const {Demo}=await import('./api/demo.js');demo=new Demo();}else demo=null;
-  snapshot=null;previousGateway=null;receiver=false;timeline=new Timeline();events=new EventStore();paused=false;
+  snapshot=null;previousGateway=null;receiver=false;timeline=new Timeline();events=new EventStore();paused=false;telemetryCursor='';commState=null;anomalyShown=false;anomalyNormalTicks=0;
+  dialogQueue.length=0;if(dialogCurrent){clearInterval(dialogCountdownTimer);dialogCountdownTimer=null;dialogCurrent=null;$('#dialog-backdrop').hidden=true;}
   $('#demo-banner').hidden=!on;$('#demo-scenario').value='normal';$('#simulation-scenario').value='normal';
   $('#simulation-state').textContent=on?'EN EJECUCIÓN':'DETENIDA';
   $('#simulation-state').classList.toggle('running',on);
@@ -133,5 +349,5 @@ async function loadAudit(){const r=await request('/api/v1/audit?'+new URLSearchP
 bind('#audit-load','click',async()=>{auditCursor='0';await loadAudit()});bind('#audit-next','click',async()=>{auditCursor=auditNext;await loadAudit()});
 window.addEventListener('hashchange',route);window.addEventListener('resize',()=>{render();map.draw()});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){receiver=false;timeline.gap(performance.now());render();}});
-async function boot(){try{const r=await api.request('/api/v1/me');user=r.user;api.csrf=r.csrfToken;}catch{}updateAccount();renderEvents();await route();poller.start();setInterval(render,500);}
+async function boot(){try{const r=await api.request('/api/v1/me');user=r.user;api.csrf=r.csrfToken;}catch{}const authed=applyAuthGate();updateAccount();renderEvents();await route();if(authed)poller.start();setInterval(render,500);}
 boot();
