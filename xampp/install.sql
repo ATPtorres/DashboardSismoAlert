@@ -3,6 +3,8 @@
 -- backend/migrations/003.sql (estado serial/alerta manual), 004.sql (push),
 -- 005.sql (índice de última telemetría), 006.sql (ubicaciones administrativas
 -- de nodos) y 007.sql (incidentes y actividad de cuentas).
+-- La referencia administrativa inicial de 008.sql se aplica después de crear el
+-- administrador con `php backend/bin/admin.php bootstrap`.
 CREATE DATABASE IF NOT EXISTS sismoalert CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 USE sismoalert;
 

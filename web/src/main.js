@@ -283,6 +283,7 @@ function render(){
   text('#change-status',paused?'PAUSADA':hasChange?`60 s · ${timeline.points.filter(p=>Number.isFinite(p.change)).length} muestras · ${demo?'SIMULADO':'REAL'}`:'Sin muestras');
   drawChangeChart($('#chart-change'),timeline.points,paused?pauseAt:now);
   const configuredLocation=n?.configuredLocation,loc=configuredLocation??n?.location,locOk=validLocation(loc),radius=locationRadius(loc);
+  map.setAlert(receptor==='ALERTA');
   map.setLocation(loc);
   $('#coordinates').classList.toggle('coordinates-error',!locOk);
   text('#location-name',locOk?(demo?'Nodo simulado 1':configuredLocation?'Nodo '+n.id+' · configuración administrativa':'Nodo '+n.id+' · posición publicada'):'Ubicación no válida');

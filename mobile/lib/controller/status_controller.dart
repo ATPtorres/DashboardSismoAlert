@@ -3,9 +3,9 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../config.dart';
+import '../models/alert_history_entry.dart';
 import '../models/live_update.dart';
 import '../models/push_update.dart';
-import '../models/status_snapshot.dart';
 import '../models/stored_status.dart';
 import '../models/system_state.dart';
 import '../services/alarm_service.dart';
@@ -57,6 +57,7 @@ class StatusController extends ChangeNotifier {
 
   String _baseUrl = '';
   bool _liveConnected = false;
+  List<AlertHistoryEntry> _alertHistory = const <AlertHistoryEntry>[];
   PushEventGate _pushGate = PushEventGate();
   final LiveUpdateGate _liveGate = LiveUpdateGate();
   String? _pendingPushTestId;
@@ -103,7 +104,7 @@ class StatusController extends ChangeNotifier {
           : 'Muestra del sensor reciente · ${_sensorAgeLabel()}';
     }
     if (_statusSource == 'WEBSOCKET') {
-      return 'Actualización en vivo; esperando confirmación del servidor.';
+      return 'Lectura en directo; esperando confirmación.';
     }
     if (_statusSource == 'PUSH') {
       return 'Notificación recibida; esperando confirmación del servidor.';
@@ -126,6 +127,10 @@ class StatusController extends ChangeNotifier {
   DateTime? get pendingPushTestAt => _pendingPushTestAt;
   DateTime? get lastPushTestAt => _lastPushTestAt;
   String? get pushTestReceiptSaveError => _pushTestReceiptSaveError;
+
+  /// Historial local de alertas recibidas, del más reciente al más antiguo
+  /// (máximo [LocalStore.maxAlertHistoryEntries] entradas).
+  List<AlertHistoryEntry> get alertHistory => _alertHistory;
 
   StoredStatus _storedStatus = StoredStatus.empty;
 
@@ -155,6 +160,11 @@ class StatusController extends ChangeNotifier {
     _pendingPushTestAt = testRequest?['at'] as DateTime?;
     final testReceipt = await _store.loadPushTestReceipt();
     _lastPushTestAt = testReceipt?['at'] as DateTime?;
+    try {
+      _alertHistory = await _store.loadAlertHistory();
+    } catch (_) {
+      _alertHistory = const <AlertHistoryEntry>[];
+    }
     _notify();
   }
 
@@ -399,6 +409,7 @@ class StatusController extends ChangeNotifier {
         _activeAlarmState = state;
         _alarmSilenced = false;
         unawaited(_alarm.start(state));
+        unawaited(_recordAlertHistory(state));
       }
     } else if (_activeAlarmState != null) {
       _activeAlarmState = null;
@@ -409,6 +420,25 @@ class StatusController extends ChangeNotifier {
 
   void _notify() {
     if (!_disposed) notifyListeners();
+  }
+
+  /// Registra una alerta recibida en el historial local.
+  ///
+  /// Solo se llama al entrar o cambiar de tipo de alerta (no en cada sondeo),
+  /// se mantiene en memoria y se persiste en SharedPreferences limitado a los
+  /// últimos [LocalStore.maxAlertHistoryEntries] eventos. No usa red.
+  Future<void> _recordAlertHistory(SystemState state) async {
+    final entry = AlertHistoryEntry(state: state, createdAt: DateTime.now());
+    final updated = <AlertHistoryEntry>[entry, ..._alertHistory];
+    _alertHistory = updated.length > LocalStore.maxAlertHistoryEntries
+        ? updated.sublist(0, LocalStore.maxAlertHistoryEntries)
+        : updated;
+    _notify();
+    try {
+      await _store.appendAlertHistory(entry);
+    } catch (_) {
+      // Si falla el guardado, el historial en memoria sigue disponible.
+    }
   }
 
   String _sensorAgeLabel() {

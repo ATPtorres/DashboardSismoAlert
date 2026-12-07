@@ -186,19 +186,7 @@ class _EvacuationViewState extends State<EvacuationView> {
           style: TextStyle(fontSize: 14, height: 1.35, color: kGrayText),
         ),
         const SizedBox(height: 18),
-        _emergencyPlanCard(),
-        const SizedBox(height: 20),
-        SizedBox(
-          width: double.infinity,
-          child: OutlinedButton.icon(
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const DrillScreen()),
-            ),
-            icon: const Icon(Icons.school_outlined),
-            label: const Text('Practicar un simulacro'),
-          ),
-        ),
-        const SizedBox(height: 20),
+        // 1. Plano de evacuación
         Container(
           decoration: BoxDecoration(
             color: kSurface,
@@ -296,6 +284,20 @@ class _EvacuationViewState extends State<EvacuationView> {
         const _Instruction(
           icon: Icons.undo,
           text: 'No regreses hasta que la autoridad lo indique.',
+        ),
+        const SizedBox(height: 22),
+        // 3. Plan personal sin conexión
+        _emergencyPlanCard(),
+        const SizedBox(height: 20),
+        SizedBox(
+          width: double.infinity,
+          child: OutlinedButton.icon(
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const DrillScreen()),
+            ),
+            icon: const Icon(Icons.school_outlined),
+            label: const Text('Practicar un simulacro'),
+          ),
         ),
       ],
     );

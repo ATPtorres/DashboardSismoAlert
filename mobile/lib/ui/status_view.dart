@@ -41,7 +41,6 @@ class StatusView extends StatelessWidget {
           _ConnectionTile(
             online: controller.online,
             lastUpdate: controller.lastUpdate,
-            server: controller.baseUrl,
           ),
           const SizedBox(height: 20),
           SizedBox(
@@ -389,12 +388,10 @@ class _ConnectionTile extends StatelessWidget {
   const _ConnectionTile({
     required this.online,
     required this.lastUpdate,
-    required this.server,
   });
 
   final bool online;
   final DateTime? lastUpdate;
-  final String server;
 
   @override
   Widget build(BuildContext context) {
@@ -443,8 +440,6 @@ class _ConnectionTile extends StatelessWidget {
           const Divider(height: 1),
           const SizedBox(height: 14),
           _Row(label: 'Última actualización', value: formatDateTime(lastUpdate)),
-          const SizedBox(height: 12),
-          _Row(label: 'Servidor', value: server.isEmpty ? '—' : server),
         ],
       ),
     );

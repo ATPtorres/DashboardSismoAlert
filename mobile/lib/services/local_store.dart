@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../models/alert_history_entry.dart';
 import '../models/emergency_plan.dart';
 import '../models/stored_status.dart';
 import '../models/system_state.dart';
@@ -29,6 +30,11 @@ class LocalStore {
   static const String _keyPushTestReceivedAt = 'push_test_received_at_ms';
   static const String _keyEmergencyPlan = 'emergency_plan_local';
   static const String _keyLargeText = 'accessibility_large_text';
+  static const String _keyAlertHistory = 'alert_history_local';
+
+  /// Límite del historial local de alertas: solo se conservan los últimos
+  /// eventos (requisito: máximo 100).
+  static const int maxAlertHistoryEntries = 100;
 
   Future<String?> loadServerUrl() async {
     final prefs = await SharedPreferences.getInstance();
@@ -171,6 +177,53 @@ class LocalStore {
   Future<void> saveLargeTextEnabled(bool enabled) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_keyLargeText, enabled);
+  }
+
+  /// Historial local de alertas recibidas, del más reciente al más antiguo.
+  /// Nunca supera [maxAlertHistoryEntries] y no usa red.
+  Future<List<AlertHistoryEntry>> loadAlertHistory() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_keyAlertHistory);
+    if (raw == null || raw.isEmpty) return const <AlertHistoryEntry>[];
+    final decoded = json.decode(raw);
+    if (decoded is! List) return const <AlertHistoryEntry>[];
+    final entries = <AlertHistoryEntry>[];
+    for (final item in decoded) {
+      if (item is Map) {
+        try {
+          entries.add(
+            AlertHistoryEntry.fromJson(Map<String, dynamic>.from(item)),
+          );
+        } catch (_) {
+          // Entrada corrupta: se descarta sin perder el resto del historial.
+        }
+      }
+    }
+    entries.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    if (entries.length > maxAlertHistoryEntries) {
+      return entries.sublist(0, maxAlertHistoryEntries);
+    }
+    return entries;
+  }
+
+  Future<void> saveAlertHistory(List<AlertHistoryEntry> entries) async {
+    final prefs = await SharedPreferences.getInstance();
+    final sorted = [...entries]
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    final trimmed = sorted.length > maxAlertHistoryEntries
+        ? sorted.sublist(0, maxAlertHistoryEntries)
+        : sorted;
+    await prefs.setString(
+      _keyAlertHistory,
+      json.encode(trimmed.map((entry) => entry.toJson()).toList()),
+    );
+  }
+
+  /// Agrega una alerta al inicio del historial y descarta la más antigua si
+  /// se supera el límite.
+  Future<void> appendAlertHistory(AlertHistoryEntry entry) async {
+    final current = await loadAlertHistory();
+    await saveAlertHistory(<AlertHistoryEntry>[entry, ...current]);
   }
 
   String _uuidV4() {

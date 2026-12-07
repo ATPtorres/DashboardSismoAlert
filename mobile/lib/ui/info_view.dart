@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
@@ -27,25 +25,10 @@ class InfoView extends StatefulWidget {
 class _InfoViewState extends State<InfoView> {
   late final Future<PackageInfo> _packageInfo = PackageInfo.fromPlatform();
   bool _localTestRunning = false;
-  bool _pushTestRequesting = false;
-  Timer? _pushTestTimeout;
-
-  @override
-  void initState() {
-    super.initState();
-    _schedulePushTimeout();
-  }
-
-  @override
-  void dispose() {
-    _pushTestTimeout?.cancel();
-    super.dispose();
-  }
 
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
-    final pushTestStatus = _pushTestStatus(controller);
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
       children: [
@@ -146,11 +129,6 @@ class _InfoViewState extends State<InfoView> {
               const Divider(height: 1),
               const SizedBox(height: 14),
               _InfoRow(
-                label: 'Servidor',
-                value: controller.baseUrl.isEmpty ? '—' : controller.baseUrl,
-              ),
-              const SizedBox(height: 12),
-              _InfoRow(
                 label: 'Última actualización',
                 value: formatDateTime(controller.lastUpdate),
               ),
@@ -161,58 +139,26 @@ class _InfoViewState extends State<InfoView> {
                     ? '—'
                     : '${controller.lastAlertState!.label} · ${formatDateTime(controller.lastAlertTime)}',
               ),
-              const SizedBox(height: 12),
-              _InfoRow(
-                label: 'Actualización en vivo',
-                value: controller.liveConnected
-                    ? 'WebSocket conectado'
-                    : 'Sondeo cada 5 s',
-              ),
-              const SizedBox(height: 12),
-              _InfoRow(
-                label: 'Notificaciones push',
-                value: controller.pushStatusLabel,
-              ),
               const SizedBox(height: 6),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text(
-                  'Recibir avisos en segundo plano',
-                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: kNavy),
+              Material(
+                color: Colors.transparent,
+                child: SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text(
+                    'Recibir avisos en segundo plano',
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: kNavy),
+                  ),
+                  subtitle: Text(
+                    controller.pushPermissionDenied
+                        ? 'Permiso denegado. Actívalo en los ajustes de Android.'
+                        : 'Alertas y avisos de regreso a normal en segundo plano.',
+                    style: const TextStyle(fontSize: 12, color: kGrayText),
+                  ),
+                  value: controller.pushEnabled,
+                  onChanged: (value) {
+                    controller.setPushEnabled(value);
+                  },
                 ),
-                subtitle: Text(
-                  controller.pushPermissionDenied
-                      ? 'Permiso denegado. Actívalo en los ajustes de Android.'
-                      : 'Alertas y regreso a normal enviadas por el servidor.',
-                  style: const TextStyle(fontSize: 12, color: kGrayText),
-                ),
-                value: controller.pushEnabled,
-                onChanged: (value) {
-                  controller.setPushEnabled(value);
-                },
-              ),
-              const SizedBox(height: 8),
-              _InfoRow(
-                label: 'Prueba de FCM',
-                value: pushTestStatus,
-              ),
-              const SizedBox(height: 8),
-              SizedBox(
-                width: double.infinity,
-                child: OutlinedButton.icon(
-                  onPressed: !controller.pushRegistered || _pushTestRequesting
-                      ? null
-                      : _requestPushTest,
-                  icon: const Icon(Icons.notifications_active_outlined),
-                  label: Text(_pushTestRequesting
-                      ? 'Enviando prueba…'
-                      : 'Solicitar prueba de notificación push'),
-                ),
-              ),
-              const SizedBox(height: 6),
-              const Text(
-                'La prueba se envía solo a este dispositivo y no activa la alarma real. Para comprobar segundo plano, minimiza la app y toca la notificación. “Registrada” no significa “entregada”.',
-                style: TextStyle(fontSize: 12, height: 1.4, color: kGrayText),
               ),
               const SizedBox(height: 10),
               SizedBox(
@@ -225,10 +171,6 @@ class _InfoViewState extends State<InfoView> {
                       : 'Probar sonido y vibración (5 s)'),
                 ),
               ),
-              const Text(
-                'Prueba local del teléfono; no valida FCM ni genera una alerta real.',
-                style: TextStyle(fontSize: 12, height: 1.4, color: kGrayText),
-              ),
               if (controller.displayState == SystemState.unknown) ...[
                 const SizedBox(height: 12),
                 _InfoRow(
@@ -237,18 +179,21 @@ class _InfoViewState extends State<InfoView> {
                 ),
               ],
               const Divider(height: 28),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text(
-                  'Texto grande',
-                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: kNavy),
+              Material(
+                color: Colors.transparent,
+                child: SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text(
+                    'Texto grande',
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: kNavy),
+                  ),
+                  subtitle: const Text(
+                    'Aumenta el tamaño mínimo del texto en toda la app.',
+                    style: TextStyle(fontSize: 12, color: kGrayText),
+                  ),
+                  value: widget.accessibility.largeText,
+                  onChanged: _setLargeText,
                 ),
-                subtitle: const Text(
-                  'Aumenta el tamaño mínimo del texto en toda la app.',
-                  style: TextStyle(fontSize: 12, color: kGrayText),
-                ),
-                value: widget.accessibility.largeText,
-                onChanged: _setLargeText,
               ),
             ],
           ),
@@ -262,63 +207,8 @@ class _InfoViewState extends State<InfoView> {
             label: const Text('Actualizar ahora'),
           ),
         ),
-        const SizedBox(height: 10),
-        SizedBox(
-          width: double.infinity,
-          child: OutlinedButton.icon(
-            onPressed: () => _editServer(context, controller),
-            icon: const Icon(Icons.dns, size: 20),
-            label: const Text('Cambiar servidor'),
-          ),
-        ),
       ],
     );
-  }
-
-  String _pushTestStatus(StatusController controller) {
-    final requestedAt = controller.pendingPushTestAt;
-    if (controller.pendingPushTestId != null) {
-      if (requestedAt == null ||
-          DateTime.now().difference(requestedAt) > const Duration(seconds: 30)) {
-        return 'Sin confirmación en 30 s; revisa conexión y configuración FCM.';
-      }
-      return 'Prueba enviada; si la app está en segundo plano, toca la notificación para confirmar recepción.';
-    }
-    final receivedAt = controller.lastPushTestAt;
-    if (receivedAt == null) return 'Aún no se ha confirmado una prueba FCM en esta app.';
-    final saveError = controller.pushTestReceiptSaveError;
-    if (saveError != null) {
-      return 'Prueba recibida, pero no se pudo guardar localmente: $saveError';
-    }
-    return 'Última prueba recibida por esta app: ${formatDateTime(receivedAt)}';
-  }
-
-  Future<void> _requestPushTest() async {
-    setState(() => _pushTestRequesting = true);
-    try {
-      await widget.controller.requestPushTest();
-      _schedulePushTimeout();
-    } catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('No se pudo solicitar la prueba FCM: $error')),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _pushTestRequesting = false);
-    }
-  }
-
-  void _schedulePushTimeout() {
-    _pushTestTimeout?.cancel();
-    final requestedAt = widget.controller.pendingPushTestAt;
-    if (requestedAt == null) return;
-    final remaining = const Duration(seconds: 30) -
-        DateTime.now().difference(requestedAt);
-    if (remaining <= Duration.zero) return;
-    _pushTestTimeout = Timer(remaining, () {
-      if (mounted) setState(() {});
-    });
   }
 
   Future<void> _setLargeText(bool enabled) async {
@@ -354,48 +244,6 @@ class _InfoViewState extends State<InfoView> {
     } finally {
       if (mounted) setState(() => _localTestRunning = false);
     }
-  }
-
-  Future<void> _editServer(BuildContext context, StatusController controller) async {
-    final textController = TextEditingController(text: controller.baseUrl);
-    final result = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Dirección del servidor'),
-        content: TextField(
-          controller: textController,
-          keyboardType: TextInputType.url,
-          autocorrect: false,
-          decoration: const InputDecoration(
-            labelText: 'URL base',
-            hintText: 'https://192.168.1.50:8443',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(textController.text.trim()),
-            child: const Text('Guardar'),
-          ),
-        ],
-      ),
-    );
-    textController.dispose();
-
-    if (!mounted || result == null || result.isEmpty) return;
-
-    final candidate = result.startsWith('http') ? result : 'https://$result';
-    final uri = Uri.tryParse(candidate);
-    if (uri == null || uri.host.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Dirección inválida. Ejemplo: https://192.168.1.50:8443')),
-      );
-      return;
-    }
-    await controller.updateServerUrl(result);
   }
 }
 

@@ -9,6 +9,7 @@ import '../theme.dart';
 import 'alarm_overlay.dart';
 import 'evacuation_view.dart';
 import 'info_view.dart';
+import 'notifications_view.dart';
 import 'status_view.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -229,6 +230,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 children: [
                   StatusView(controller: controller),
                   const EvacuationView(),
+                  NotificationsView(controller: controller),
                   InfoView(controller: controller, accessibility: widget.accessibility),
                 ],
               ),
@@ -255,6 +257,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                               icon: Icon(Icons.map_outlined),
                               selectedIcon: Icon(Icons.map),
                               label: 'Evacuar',
+                            ),
+                            NavigationDestination(
+                              icon: Icon(Icons.notifications_outlined),
+                              selectedIcon: Icon(Icons.notifications),
+                              label: 'Notificaciones',
                             ),
                             NavigationDestination(
                               icon: Icon(Icons.info_outline),

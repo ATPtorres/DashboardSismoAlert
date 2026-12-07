@@ -6,6 +6,12 @@ String formatDateTime(DateTime? value) {
   return '${_two(d.day)}/${_two(d.month)}/${d.year} ${_two(d.hour)}:${_two(d.minute)}:${_two(d.second)}';
 }
 
+String formatDate(DateTime? value) {
+  if (value == null) return '—';
+  final d = value.toLocal();
+  return '${_two(d.day)}/${_two(d.month)}/${d.year}';
+}
+
 String formatTime(DateTime? value) {
   if (value == null) return '—';
   final d = value.toLocal();
