@@ -1,7 +1,8 @@
 -- Importar una sola vez desde phpMyAdmin.
 -- Esquema inicial + índices de backend/migrations/002.sql + tablas de
--- backend/migrations/003.sql (estado serial/alerta manual), 004.sql (push)
--- y 006.sql (ubicaciones administrativas de nodos).
+-- backend/migrations/003.sql (estado serial/alerta manual), 004.sql (push),
+-- 005.sql (índice de última telemetría), 006.sql (ubicaciones administrativas
+-- de nodos) y 007.sql (incidentes y actividad de cuentas).
 CREATE DATABASE IF NOT EXISTS sismoalert CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 USE sismoalert;
 
@@ -14,6 +15,7 @@ CREATE TABLE IF NOT EXISTS users (
  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, username VARCHAR(80) NOT NULL UNIQUE,
  password_hash VARCHAR(255) NOT NULL, role ENUM('USUARIO','ADMINISTRADOR') NOT NULL,
  active BOOLEAN NOT NULL DEFAULT TRUE, auth_version INT UNSIGNED NOT NULL DEFAULT 1,
+ last_login_at DATETIME(3) NULL,
  created_at DATETIME(3) NOT NULL DEFAULT (UTC_TIMESTAMP(3))
 );
 CREATE TABLE IF NOT EXISTS user_sector_access (user_id BIGINT UNSIGNED NOT NULL, sector_id VARCHAR(64) NOT NULL,
@@ -35,6 +37,7 @@ CREATE TABLE IF NOT EXISTS events (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY
 CREATE TABLE IF NOT EXISTS telemetry_summaries (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, node_id BIGINT UNSIGNED NOT NULL,
  node_boot_id VARCHAR(64) NOT NULL, sequence BIGINT UNSIGNED NOT NULL, payload JSON NOT NULL, content_hash CHAR(64) NOT NULL,
  ingested_at DATETIME(3) NOT NULL DEFAULT (UTC_TIMESTAMP(3)), UNIQUE(node_id,node_boot_id,sequence), INDEX idx_telemetry_ingested_at(ingested_at,id),
+ INDEX idx_telemetry_node_id_id(node_id,id),
  FOREIGN KEY(node_id) REFERENCES nodes(id));
 CREATE TABLE IF NOT EXISTS config_versions (sector_id VARCHAR(64) NOT NULL, version INT UNSIGNED NOT NULL, payload JSON NOT NULL,
  actor_id BIGINT UNSIGNED NOT NULL, created_at DATETIME(3) NOT NULL DEFAULT (UTC_TIMESTAMP(3)),
@@ -101,3 +104,46 @@ CREATE TABLE IF NOT EXISTS node_location_versions (
   FOREIGN KEY(actor_id) REFERENCES users(id)
 );
 INSERT IGNORE INTO schema_migrations(version) VALUES (6);
+
+-- Migración 007: flujo de incidentes y actividad de cuentas usado por la consola
+-- de administración (versión 7 de schema_migrations).
+CREATE TABLE IF NOT EXISTS incident_cases (
+  event_id BIGINT UNSIGNED PRIMARY KEY,
+  sector_id VARCHAR(64) NOT NULL,
+  status ENUM('PENDING','ACKNOWLEDGED','IN_PROGRESS','RESOLVED') NOT NULL DEFAULT 'PENDING',
+  assignee_id BIGINT UNSIGNED NULL,
+  updated_by BIGINT UNSIGNED NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT (UTC_TIMESTAMP(3)),
+  updated_at DATETIME(3) NOT NULL DEFAULT (UTC_TIMESTAMP(3)),
+  resolved_at DATETIME(3) NULL,
+  INDEX(sector_id,status,event_id),
+  FOREIGN KEY(event_id) REFERENCES events(id) ON DELETE CASCADE,
+  FOREIGN KEY(sector_id) REFERENCES sectors(id),
+  FOREIGN KEY(assignee_id) REFERENCES users(id),
+  FOREIGN KEY(updated_by) REFERENCES users(id)
+);
+
+CREATE TABLE IF NOT EXISTS incident_activity (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  event_id BIGINT UNSIGNED NOT NULL,
+  sector_id VARCHAR(64) NOT NULL,
+  actor_id BIGINT UNSIGNED NOT NULL,
+  action ENUM('STATUS_CHANGE','ASSIGNMENT_CHANGE','NOTE','UPDATE') NOT NULL,
+  previous_status ENUM('PENDING','ACKNOWLEDGED','IN_PROGRESS','RESOLVED') NULL,
+  status ENUM('PENDING','ACKNOWLEDGED','IN_PROGRESS','RESOLVED') NOT NULL,
+  previous_assignee_id BIGINT UNSIGNED NULL,
+  assignee_id BIGINT UNSIGNED NULL,
+  note TEXT NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT (UTC_TIMESTAMP(3)),
+  INDEX(event_id,id),
+  INDEX(sector_id,id),
+  FOREIGN KEY(event_id) REFERENCES events(id) ON DELETE CASCADE,
+  FOREIGN KEY(sector_id) REFERENCES sectors(id),
+  FOREIGN KEY(actor_id) REFERENCES users(id),
+  FOREIGN KEY(previous_assignee_id) REFERENCES users(id),
+  FOREIGN KEY(assignee_id) REFERENCES users(id)
+);
+
+-- La 005 solo añadía idx_telemetry_node_id_id, ya incluido en la definición de
+-- telemetry_summaries; se marca como aplicada para instalaciones nuevas.
+INSERT IGNORE INTO schema_migrations(version) VALUES (5),(7);

@@ -65,7 +65,7 @@ function Find-Esp32Port {
             foreach ($dev in $pnp) {
                 $name = [string]$dev.Name
                 $mfg = [string]$dev.Manufacturer
-                if ($name -match '(CP210|CH340|CH9102|Silicon Labs|Espressif|USB-SERIAL|USB Serial|UART|JTAG)' -or $mfg -match '(Silicon Labs|wch\.cn|Espressif)') {
+                if ($name -match '(CP210|CH340|CH341|CH9102|Silicon Labs|Espressif|USB-SERIAL|USB Serial|Prolific|FTDI|PL2303|UART|JTAG)' -or $mfg -match '(Silicon Labs|wch\.cn|Espressif|FTDI|Prolific)') {
                     if ($name -match '\((COM\d+)\)') {
                         return $Matches[1]
                     }
@@ -74,10 +74,9 @@ function Find-Esp32Port {
         }
     } catch {}
 
-    $names = [System.IO.Ports.SerialPort]::GetPortNames() | Sort-Object
-    $filtered = @($names | Where-Object { $_ -ne "COM1" })
-    if ($filtered.Count -gt 0) { return $filtered[0] }
-    if ($names.Count -gt 0) { return $names[0] }
+    # No se adivina un puerto genérico: COM1, puertos de placa base o Bluetooth no
+    # son el ESP32. Si el adaptador no se detecta por PnP, fija SERIAL_PORT=COMx.
+    # Devolver null permite seguir esperando y detectar el dispositivo al enchufarlo.
     return $null
 }
 
@@ -108,11 +107,22 @@ while ($true) {
         $lastStatus = "CONECTADO"
         $lastDataAt = Get-Date
         $lastSinDatosAt = [DateTime]::MinValue
+        $lastScanAt = Get-Date
 
         while ($sp.IsOpen) {
             $newDesired = Get-DesiredPort -DefaultPort $Port -CfgPath $ConfigFile
             if ($newDesired -ne $desired) {
                 break
+            }
+
+            # En modo AUTO, si aparece otro puerto USB-serial (p. ej. el ESP32 se
+            # enchufó después de abrir un puerto equivocado), se cierra y reabre.
+            if ($desired -eq "AUTO" -and ((Get-Date) - $lastScanAt).TotalMilliseconds -ge 3000) {
+                $lastScanAt = Get-Date
+                $hinted = Find-Esp32Port
+                if ($hinted -and $hinted -ne $targetPort) {
+                    break
+                }
             }
 
             try {

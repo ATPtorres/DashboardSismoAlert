@@ -27,7 +27,11 @@ Todo lo siguiente está implementado y verificado en equipo real (ESP32 + XAMPP/
 - **Dashboard ampliado para ADMINISTRADOR:** franja de conexión con los 5 estados, puerto y fuente; tarjeta de estado del receptor (`NORMAL`, `REFERENCIA`, `ALERTA`, `ERROR_SENSOR`, `SIN_ENLACE`); telemetría con RSSI, intensidad (`cambio`), fecha/hora y antigüedad.
 - **Alerta general manual:** botones `ACTIVAR ALERTA GENERAL` / `FINALIZAR ALERTA` con el mismo comportamiento que una alerta real (solo ADMINISTRADOR, con CSRF, idempotentes, evento `MANUAL:<sector>:<hex>` y auditoría `MANUAL_ALERT`), guardados en `manual_alerts` sin enviar comandos ESP-NOW.
 - **API pública preparada y consumida por la app móvil:** `GET /api/public/status` devuelve `NORMAL`, `ALERTA`, `REFERENCIA`, `ERROR_SENSOR` o `SIN_ENLACE`; no requiere sesión ni expone sectores, coordenadas ni nodos. La alerta manual se reporta como `ALERTA`. La app `mobile/` ya consume este endpoint.
-- **Verificación ejecutada:** `npm test` → **21/21** (última ejecución); `php -l` limpio en archivos PHP editados; verificación en vivo del dashboard con Playwright (gráfica en movimiento, insignia `RECIBIENDO TELEMETRÍA`, historial con tipos de comunicación). La guía completa de 11 criterios de aceptación está en [`docs/test-serial.md`](docs/test-serial.md).
+- **Detección USB independiente del orden de conexión:** `tools/serial-reader.ps1` solo acepta adaptadores USB-serial identificados por PnP (CP210x, CH340/CH341, CH9102, FTDI, Prolific, Espressif); ya no cae en `COM1` ni en un puerto genérico. En `AUTO` reescanea cada ~3 s mientras el puerto está abierto, así que detecta el receptor aunque el colector se haya iniciado antes de enchufarlo, al desenchufar/reenchufar o al cambiar de puerto USB. Si el adaptador no se identifica por PnP, fija `SERIAL_PORT=COMx` o `.local/serial-port.json`.
+- **Push FCM configurado en XAMPP:** cuenta de servicio (`FIREBASE_*`) y `PUSH_TOKEN_KEY` en `xampp.local.php`, `google-services.json` en `mobile/android/app/` y `backend/bin/push-worker.php` activo. La app registra su token en `device_tokens` y el worker entrega las transiciones del outbox con reintentos e idempotencia; verificado el intercambio OAuth con Google y el APK con la configuración Firebase embebida. Limitaciones: el *force-stop* de Android no entrega hasta reabrir y el ahorro de batería/Doze puede retrasar avisos.
+- **App móvil por ngrok sin romper el enlace local:** `APP_ORIGIN_ALT` permite declarar orígenes HTTPS adicionales para mutaciones (el dominio del túnel) manteniendo `APP_ORIGIN=http://localhost` y el `Host` local. El túnel debe arrancar con `ngrok http 80 --host-header=localhost`; así dashboard y colector siguen en local y la app puede registrar su token y consultar el estado por HTTPS. Véase [guía XAMPP](xampp/README.md).
+- **Corrección en la app móvil:** la etiqueta `ALERTA RECIBIDA` / `ÚLTIMA ALERTA CONOCIDA · SIN CONEXIÓN` de `alarm_overlay.dart` ahora usa `widget.online`; antes esa vista no compilaba.
+- **Verificación ejecutada:** `npm test` → **28/28** (última ejecución); `php -l` limpio en archivos PHP editados; verificación en vivo del dashboard con Playwright (gráfica en movimiento, insignia `RECIBIENDO TELEMETRÍA`, historial con tipos de comunicación) y prueba real de desenchufar/reenchufar el USB. La guía completa de 11 criterios de aceptación está en [`docs/test-serial.md`](docs/test-serial.md).
 
 ### Correcciones aplicadas en esta revisión obligatoria
 
@@ -105,6 +109,7 @@ Más detalles de instalación y pruebas físicas en [LEEME del Emisor](firmware/
 - **Sin conexión:** muestra el último estado guardado con fecha (SharedPreferences) y no dispara la sirena por un estado antiguo.
 - **Requisitos del servidor:** HTTPS obligatorio fuera de loopback (`403 HTTPS_REQUIRED`), `Host` exacto según `APP_ORIGIN` (`403 HOST_REJECTED`) y certificado de confianza para el dispositivo. Para laboratorio existe `--dart-define=ALLOW_BAD_CERTS=true`, ignorado en release.
 - **Push y WebSocket:** FCM entrega notificaciones con la app en segundo plano/terminada; el WebSocket independiente (`ws/`) actualiza solo con la app en primer plano. El sondeo cada 5 s sigue siendo la reconciliación autoritativa. `backend/bin/push-worker.php` envía el outbox FCM con reintentos e idempotencia.
+- **Push en XAMPP:** con `google-services.json`, las claves `FIREBASE_*`, `PUSH_TOKEN_KEY` y el worker activo, la app registra su token y recibe notificaciones en segundo plano/terminada. El backend puede seguir en `http://localhost`; para el móvil por ngrok usa `ngrok http 80 --host-header=localhost` y declara el dominio en `APP_ORIGIN_ALT` (véase la [guía XAMPP](xampp/README.md)). La prueba push dirigida desde **Info** solo afecta a esa instalación.
 - **Limitación:** FCM y WebSocket son de **mejor esfuerzo** y no garantizan entrega ni puntualidad: dependen de red, certificado, permisos, ahorro de batería/Doze, force-stop y políticas del fabricante. El sondeo solo funciona con la app ejecutándose. Para alertas críticas se requieren las alarmas oficiales, la señalización física del receptor y un plan de evacuación.
 
 Compilación resumida (detalle, firma y solución de problemas en el [manual de la app móvil](mobile/MANUAL_COMPILACION.md)):
@@ -131,7 +136,7 @@ El último comando solicita una contraseña propia sin mostrarla y solo funciona
 
 El servidor escucha HTTPS en loopback, puerto 8443; la CA de desarrollo es `.local/tls/ca.crt`. Instale únicamente ese certificado público en el almacén de confianza del navegador de pruebas. No desactive TLS. La interfaz HTTP del puerto 8080 no acepta API ni credenciales. MySQL no publica puertos al host; su red Docker es interna y solo compartida con la API. La cuenta de ejecución tiene SELECT/INSERT/UPDATE/DELETE, no DDL. La instalación/migración usa una cuenta de operador distinta.
 
-`tools/setup.sh` puede repetirse: conserva secretos, certificados, cuentas e historial; aplica la migración inicial 001 y aplica 002–006 una sola vez según `schema_migrations`. Añade `PUSH_TOKEN_KEY` a `.local/runtime.env` si falta. No borre volúmenes para actualizar. Renueve certificados antes de expirar (90 días para el de desarrollo). Las credenciales FCM van en `.local/push.env` o en el gestor de secretos, nunca en Git.
+`tools/setup.sh` puede repetirse: conserva secretos, certificados, cuentas e historial; aplica la migración inicial 001 y aplica 002–007 una sola vez según `schema_migrations`. Añade `PUSH_TOKEN_KEY` a `.local/runtime.env` si falta. No borre volúmenes para actualizar. Renueve certificados antes de expirar (90 días para el de desarrollo). Las credenciales FCM van en `.local/push.env` o en el gestor de secretos, nunca en Git.
 
 ## Propuestas de apoyo con IA para administración
 
@@ -145,7 +150,7 @@ Para preservar privacidad: ejecutar modelos localmente o no usar modelo; no inco
 
 ## Inicio rápido con XAMPP (Windows)
 
-Si prefieres Apache y MariaDB tradicionales, coloca el repositorio en `C:\\xampp\\htdocs\\DashboardSismoAlert`, inicia Apache y MySQL desde el panel de XAMPP, importa `xampp/install.sql` en phpMyAdmin, copia `backend/config/xampp.example.php` como `backend/config/xampp.local.php` y crea el primer administrador con el procedimiento de [instalación XAMPP](xampp/README.md). Después abre `http://localhost/DashboardSismoAlert/`. Este modo HTTP está limitado a localhost y no debe exponerse a la red.
+Si prefieres Apache y MariaDB tradicionales, coloca el repositorio en `C:\\xampp\\htdocs\\DashboardSismoAlert`, inicia Apache y MySQL desde el panel de XAMPP, importa `xampp/install.sql` en phpMyAdmin, copia `backend/config/xampp.example.php` como `backend/config/xampp.local.php` y crea el primer administrador con el procedimiento de [instalación XAMPP](xampp/README.md). Después abre `http://localhost/DashboardSismoAlert/`. Para el enlace ESP32 (colector con detección `AUTO` y hot-plug), las notificaciones FCM y la app móvil por ngrok, sigue esa misma guía. Este modo HTTP está limitado a localhost y no debe exponerse a la red.
 
 ## Demostración explícita
 
@@ -181,7 +186,7 @@ Resultados y límites: [reporte de pruebas](docs/test-report.md). Los 30 minutos
 - `backend/`: API, migración, utilidades locales de administración y retención.
 - `deploy/`: TLS, Compose de pruebas/demo y operación del equipo de apoyo.
 - `tests/`: pruebas de dominio, HTTP/roles/MySQL y navegador.
-- `tools/`: instalación, construcción, empaquetado, lector serial USB (`serial-reader.ps1`) y recolector (`esp32-collector.php`).
+- `tools/`: instalación, construcción, empaquetado, lector serial USB con detección PnP independiente del orden (`serial-reader.ps1`) y recolector (`esp32-collector.php`).
 - `firmware/`: firmware completo **SismoAlert Integral V3** (`SismoAlert_Integral_V3_Emisor/` y `SismoAlert_Integral_V3_Receptor/` con protocolo V3 de 104 bytes, panel embebido y mapa offline) y notas base en `firmware/README.md`.
 - `mobile/`: app Android Flutter con interfaz minimalista (blanco, azul marino y amarillo) para estado, alarma, vibración, notificación, evacuación e info; consulta `GET /api/public/status`, recibe FCM y usa WebSocket en primer plano. Su manual está en `mobile/MANUAL_COMPILACION.md`.
 - `ws/`: servicio Node independiente que retransmite solo el estado público por WSS a clientes en primer plano; no mantiene peticiones PHP abiertas ni lee tablas privadas.

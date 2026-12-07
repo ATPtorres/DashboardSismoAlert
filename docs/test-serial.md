@@ -78,12 +78,13 @@ try { while ($true) { $l = $p.ReadLine(); if ($l.StartsWith('{')) { ($l | Conver
    ```json
    {"port":"COM6","_collectorStatus":"CONECTADO","detail":"Puerto COM6 abierto a 115200 bps"}
    ```
-4. Desconecta el USB del receptor: el lector debe reportar `SIN DISPOSITIVO` y reintentar.
-5. Vuelve a conectarlo: debe volver a `CONECTADO`/`RECIBIENDO TELEMETRÍA` sin reiniciar nada.
-6. Detén con `Ctrl+C`.
+4. **Arranque en frío (orden inverso):** detén el lector, desconecta el ESP32 (deja solo `COM1` u otros puertos que no sean USB-serial) y vuelve a ejecutarlo en `AUTO`. Debe reportar `SIN DISPOSITIVO` y **no abrir `COM1`**. Enchufa el receptor: en ≤5 s debe aparecer `CONECTADO` con el nuevo `COMx`.
+5. Desconecta el USB del receptor: el lector debe reportar `SIN DISPOSITIVO` y reintentar.
+6. Vuelve a conectarlo: debe volver a `CONECTADO`/`RECIBIENDO TELEMETRÍA` sin reiniciar nada.
+7. **Cambio de puerto físico:** con el lector abierto, mueve el receptor a otro puerto USB. Windows le asigna otro `COMx`; en ≤5 s el lector debe cerrar el anterior y reportar el nuevo puerto.
+8. Detén con `Ctrl+C`.
 
-**Selección manual (opcional):** crea `.local/serial-port.json` con `{"port":"COM5"}`. Tiene prioridad sobre
-`-Port`/`SERIAL_PORT`; `{"port":"AUTO"}` o archivo ausente restauran la detección automática.
+**Selección manual (opcional):** si el adaptador no se identifica por PnP, fija `'SERIAL_PORT' => 'COMx'` o crea `.local/serial-port.json` con `{"port":"COM5"}`. Tiene prioridad sobre `-Port`/`SERIAL_PORT`; `{"port":"AUTO"}` o archivo ausente restauran la detección automática.
 
 ## 3. Los 5 estados en el Dashboard (criterio 3)
 

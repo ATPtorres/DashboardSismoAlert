@@ -40,6 +40,8 @@ try {
     $path=isset($_SERVER['PATH_INFO']) && (str_starts_with($_SERVER['PATH_INFO'],'/api/') || str_starts_with($_SERVER['PATH_INFO'],'/internal/')) ? $_SERVER['PATH_INFO'] : parse_url($_SERVER['REQUEST_URI'],PHP_URL_PATH);
     $method=$_SERVER['REQUEST_METHOD'];
     $origin=(string)appSetting('APP_ORIGIN','https://localhost:8443');
+    $allowedOrigins=[$origin];
+    foreach(explode(',',(string)appSetting('APP_ORIGIN_ALT','')) as $altOrigin){ $altOrigin=trim($altOrigin); if($altOrigin!=='') $allowedOrigins[]=$altOrigin; }
     $expected=parse_url($origin,PHP_URL_HOST).(parse_url($origin,PHP_URL_PORT)?':'.parse_url($origin,PHP_URL_PORT):'');
     if(($_SERVER['HTTP_HOST']??'')!==$expected) fail(403,'HOST_REJECTED','Host no permitido.');
     if(parse_url($origin,PHP_URL_SCHEME)!=='https') {
@@ -49,7 +51,7 @@ try {
     } elseif(($_SERVER['HTTPS']??'')!=='on') fail(403,'HTTPS_REQUIRED','Se requiere HTTPS.');
     $mutation=!in_array($method,['GET','HEAD'],true);
     $internal=str_starts_with($path,'/internal/');
-    if($mutation && !$internal && ($_SERVER['HTTP_ORIGIN']??'')!==$origin) fail(403,'ORIGIN_REJECTED','Origen no permitido.');
+    if($mutation && !$internal && !in_array($_SERVER['HTTP_ORIGIN']??'', $allowedOrigins, true)) fail(403,'ORIGIN_REJECTED','Origen no permitido.');
     if($path==='/api/v1/public/state' && $method==='GET') reply(publicState());
     if($path==='/api/public/status' && $method==='GET') reply(publicStatus());
     if($path==='/api/public/push/token' && $method==='POST') pushRegisterEndpoint();

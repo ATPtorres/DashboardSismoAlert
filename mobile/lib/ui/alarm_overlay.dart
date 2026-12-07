@@ -86,8 +86,10 @@ class _AlarmOverlayState extends State<AlarmOverlay>
                                 ),
                               ),
                               const SizedBox(width: 7),
-                              const Text(
-                                online ? 'ALERTA RECIBIDA' : 'ÚLTIMA ALERTA CONOCIDA · SIN CONEXIÓN',
+                              Text(
+                                widget.online
+                                    ? 'ALERTA RECIBIDA'
+                                    : 'ÚLTIMA ALERTA CONOCIDA · SIN CONEXIÓN',
                                 style: TextStyle(
                                   fontSize: 11,
                                   fontWeight: FontWeight.w800,

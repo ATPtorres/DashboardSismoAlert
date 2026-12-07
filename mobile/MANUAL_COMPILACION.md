@@ -161,6 +161,16 @@ HTTP v1; la app **nunca** contiene credenciales de la cuenta de servicio.
    [`docs/push-websocket.md`](../docs/push-websocket.md).
 5. En Android 13+ aceptar el permiso de notificaciones. Si se deniega, la app
    sigue con sondeo/WebSocket y lo indica en Info.
+6. Si el backend queda en local (`APP_ORIGIN=http://localhost`) y la app entra
+   por ngrok, arranca `ngrok http 80 --host-header=localhost` y añade el dominio
+   exacto en `APP_ORIGIN_ALT` de `backend/config/xampp.local.php`. Sin ese origen
+   adicional, el registro del token (un POST) responde `403 ORIGIN_REJECTED`.
+   No cambies `APP_ORIGIN` al dominio del túnel: romperías el colector local del
+   ESP32. Véase [`../xampp/README.md`](../xampp/README.md).
+
+Con `google-services.json` presente, el plugin de Gradle aplica la configuración
+y no hace falta pasar `FIREBASE_*` por `--dart-define` (esos defines son la
+alternativa cuando no se usa el archivo).
 
 Canales: `sismoalert_alarm_v1` (máxima importancia, alarma) y
 `sismoalert_info_v1` (estado normal, sin sonido). El icono es

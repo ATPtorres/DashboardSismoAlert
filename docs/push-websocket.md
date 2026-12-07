@@ -122,9 +122,10 @@ informativo (sin vibración de alerta) y no activa la alarma real de la app. La
 recepción en la app confirma que el mensaje llegó; no garantiza que el sistema
 operativo haya mostrado un banner ni que otras instalaciones reciban alertas.
 
-Estos endpoints son anónimos y requieren `Content-Type: application/json` y el
-`Origin` exacto de `APP_ORIGIN`, como el resto de mutaciones. No aceptan datos
-de usuario, sector, ubicación ni diagnóstico.
+Estos endpoints son anónimos y requieren `Content-Type: application/json` y un
+`Origin` incluido en `APP_ORIGIN` o en `APP_ORIGIN_ALT` (lista separada por
+comas), como el resto de mutaciones. El chequeo de `Host` sigue atado a
+`APP_ORIGIN`. No aceptan datos de usuario, sector, ubicación ni diagnóstico.
 
 ### 2.3 Transiciones e idempotencia
 
@@ -230,10 +231,19 @@ PUSH_WORKER_INTERVAL=5
 - `FIREBASE_PRIVATE_KEY` admite `\n` escapados cuando se guarda en un archivo
   `.env` o en `backend/config/xampp.local.php`.
 - No reutilizar la clave de prueba de `deploy/test.yaml`.
+- `APP_ORIGIN_ALT` (backend PHP) acepta orígenes exactos adicionales para
+  mutaciones, separados por comas; sirve para el dominio de ngrok sin cambiar
+  `APP_ORIGIN`. No modifica el `Host` exigido ni sustituye TLS.
 
 Para XAMPP, las mismas claves pueden ir en `backend/config/xampp.local.php`
 (no versionado). Para Docker, `compose.yaml` carga `.local/push.env` de forma
 opcional.
+
+Si el backend queda en `http://localhost` y la app móvil entra por ngrok, no
+cambies `APP_ORIGIN`: arranca el túnel con `ngrok http 80 --host-header=localhost`
+y declara el dominio exacto en `APP_ORIGIN_ALT`. Así el colector local sigue
+ingiriendo por loopback y el móvil puede registrar su token por HTTPS. Cambiar
+`APP_ORIGIN` al dominio del túnel rompe el enlace local del ESP32.
 
 ## 4. App Flutter: comportamiento
 
@@ -449,7 +459,7 @@ reconexión WebSocket y respaldo por sondeo.
 | --- | --- |
 | "No configuradas" en Info | `google-services.json` o defines `FIREBASE_*`; proyecto Firebase |
 | "Permiso denegado" | Ajustes de Android → Notificaciones → SismoAlert |
-| El token no se registra | `PUSH_TOKEN_KEY`, migración 004, HTTPS/Origin, logs del backend |
+| El token no se registra | `PUSH_TOKEN_KEY`, migración 004, HTTPS/Origin, logs del backend; por ngrok, `APP_ORIGIN_ALT` y `--host-header=localhost` |
 | El worker no envía | `FIREBASE_*` completos, clave privada válida, salida HTTPS, logs del worker |
 | FCM responde 404/UNREGISTERED | Token obsoleto; el worker lo elimina y la app lo renueva al abrir |
 | No llega push con app cerrada | Ahorro de batería, force-stop, notificaciones bloqueadas, FCM |
