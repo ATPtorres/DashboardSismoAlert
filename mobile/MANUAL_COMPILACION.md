@@ -46,7 +46,7 @@ mobile/
 │  └─ ui/                       Pantallas: estado, alarma, evacuación, info
 ├─ assets/
 │  ├─ audio/alarm.wav           Sonido de alarma local (reemplazable)
-│  └─ images/evacuation_map.png Plano de evacuación (reemplazable)
+│  └─ images/plano_evacuacion_ulat.jpg Plano real de evacuación de la ULAT
 ├─ android/
 │  ├─ app/src/main/AndroidManifest.xml   Permisos y actividad
 │  ├─ app/src/main/kotlin/.../MainActivity.kt   Vibración nativa
@@ -90,7 +90,9 @@ La app necesita la URL base del Dashboard. Hay dos formas y se combinan:
 2. **Cambiarla en la app**: pestaña **Info → Cambiar servidor**. Se guarda en el
    dispositivo y tiene prioridad sobre el valor de compilación.
 
-Ejemplo válido: `https://sismoalert.midominio.com` o `https://192.168.1.50:8443`.
+Ejemplo válido: `https://stubble-earflap-upside.ngrok-free.dev/DashboardSismoAlert`
+(valor por defecto del APK), `https://sismoalert.midominio.com` o
+`https://192.168.1.50:8443`.
 
 La app añade `https://` si omites el esquema y quita la barra final.
 
@@ -320,10 +322,14 @@ flutter build appbundle --release --dart-define=API_BASE_URL=https://...
 - **Sin conexión**: se muestra el último estado guardado con aviso de "Sin
   conexión" y su fecha. No se dispara la sirena por un estado almacenado antiguo.
   Al perder el servidor aparece una sola vez por cada interrupción el acceso al
-  respaldo Softapp. Conecta el teléfono a `SismoAlert_Offline`, desactiva los
-  datos móviles, y abre `http://192.168.4.1/?v=3` desde el aviso. El Wi-Fi debe
-  permanecer encendido para llegar al ESP32; si Android lo indica, mantén la
-  conexión a la red aunque no tenga Internet.
+  respaldo Softapp. El icono amarillo de la tarjeta "Sin conexión con el
+  servidor" es un botón que vuelve a abrir ese aviso sin reiniciar la app. Si el
+  teléfono está en otra Wi-Fi o solo con datos móviles, primero advierte que hay
+  que apagar los datos móviles y conectarse a `SismoAlert_Offline`. Conecta el
+  teléfono a `SismoAlert_Offline`, desactiva los datos móviles, y abre
+  `http://192.168.4.1/?v=3` desde el aviso. El Wi-Fi debe permanecer encendido
+  para llegar al ESP32; si Android lo indica, mantén la conexión a la red aunque
+  no tenga Internet.
 - **Plan offline y simulacro:** en `Evacuar`, configura localmente número de
   emergencias, contacto, descripción textual de ubicación y punto de encuentro.
   Los botones abren el marcador o un borrador de mensaje revisable; no llaman
@@ -337,10 +343,13 @@ flutter build appbundle --release --dart-define=API_BASE_URL=https://...
 - **Almacenamiento local**: último estado, última actualización y última alerta
   (SharedPreferences), además del UUID anónimo de instalación y el cursor de
   push. El token FCM no se guarda en claro.
-- **Permisos**: Internet, vibración, wake lock, notificaciones y pantalla completa.
-  En Android 13+ se solicita permiso de notificaciones al iniciar; si se deniega,
-  la app sigue con sondeo/WebSocket. En Android 14+ el usuario puede necesitar
-  habilitar "pantalla completa" para la app en Ajustes.
+- **Permisos**: Internet, vibración, wake lock, notificaciones, pantalla completa
+  y alarmas exactas. En Android 13+ se solicita permiso de notificaciones al
+  iniciar; si se deniega, la app sigue con sondeo/WebSocket. En Android 14+ el
+  usuario puede necesitar habilitar "pantalla completa" para la app en Ajustes.
+  En Android 12+ se solicita una vez "Alarmas y recordatorios" para programar el
+  refuerzo crítico a los 45 s; si se deniega, el refuerzo usa una alarma
+  inexacta y puede retrasarse por Doze.
 
 > Limitación conocida: FCM y WebSocket son mecanismos de **mejor esfuerzo**. No
 > garantizan la entrega ni la puntualidad: dependen de la red, del certificado,
@@ -354,9 +363,10 @@ flutter build appbundle --release --dart-define=API_BASE_URL=https://...
 
 ## 9. Reemplazar recursos
 
-- **Plano de evacuación**: sustituye `assets/images/evacuation_map.png` por el
-  plano real (PNG/JPG). Si usas JPG, actualiza también `pubspec.yaml` y la ruta en
-  `lib/ui/evacuation_view.dart`. Luego `flutter pub get` y recompila.
+- **Plano de evacuación**: sustituye `assets/images/plano_evacuacion_ulat.jpg`
+  por el plano real (PNG/JPG). Si cambias de nombre o formato, actualiza también
+  `pubspec.yaml` y la ruta en `lib/ui/evacuation_view.dart`. Luego `flutter pub
+  get` y recompila.
 - **Sonido de alarma**: reemplaza `assets/audio/alarm.wav` **y** copia el mismo
   archivo a `android/app/src/main/res/raw/alarm.wav` (formato WAV, mono, para el
   canal de notificaciones). Recompila.

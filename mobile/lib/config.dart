@@ -6,7 +6,8 @@ class AppConfig {
   /// --dart-define=API_BASE_URL=https://192.168.1.50:8443
   static const String defaultBaseUrl = String.fromEnvironment(
     'API_BASE_URL',
-    defaultValue: 'https://sismoalert.local',
+    defaultValue:
+        'https://stubble-earflap-upside.ngrok-free.dev/DashboardSismoAlert',
   );
 
   static const String backupWifiSsid = 'SismoAlert_Offline';

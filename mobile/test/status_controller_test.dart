@@ -6,6 +6,7 @@ import 'package:sismoalert_mobile/models/push_update.dart';
 import 'package:sismoalert_mobile/models/status_snapshot.dart';
 import 'package:sismoalert_mobile/models/system_state.dart';
 import 'package:sismoalert_mobile/services/alarm_service.dart';
+import 'package:sismoalert_mobile/services/alert_reinforcement.dart';
 import 'package:sismoalert_mobile/services/api_client.dart';
 import 'package:sismoalert_mobile/services/local_store.dart';
 
@@ -25,7 +26,8 @@ class PollApi extends ApiClient {
       source: source,
       ageMs: ageMs,
       linkState: 'CONNECTED',
-      receivedAtUtc: DateTime.now().toUtc().subtract(const Duration(seconds: 9)),
+      receivedAtUtc:
+          DateTime.now().toUtc().subtract(const Duration(seconds: 9)),
     );
   }
 }
@@ -54,6 +56,21 @@ class FakeAlarm implements AlarmRunner {
   }
 }
 
+class FakeReinforcement implements ReinforcementScheduler {
+  final List<String?> scheduled = <String?>[];
+  int cancels = 0;
+
+  @override
+  Future<void> schedule({String? eventId}) async {
+    scheduled.add(eventId);
+  }
+
+  @override
+  Future<void> cancel() async {
+    cancels++;
+  }
+}
+
 Future<void> pump() => Future<void>.delayed(Duration.zero);
 
 void main() {
@@ -66,7 +83,8 @@ void main() {
   test('polling remains the fallback when the API temporarily fails', () async {
     final api = PollApi();
     final alarm = FakeAlarm();
-    final controller = StatusController(api: api, store: LocalStore(), alarm: alarm);
+    final controller =
+        StatusController(api: api, store: LocalStore(), alarm: alarm);
     await controller.loadPersisted();
 
     await controller.refresh();
@@ -76,26 +94,32 @@ void main() {
     await controller.refresh();
     expect(controller.online, isTrue);
     expect(controller.displayState, SystemState.alert);
-    expect(controller.statusFreshnessLabel, contains('Muestra del sensor reciente'));
+    expect(controller.statusFreshnessLabel,
+        contains('Muestra del sensor reciente'));
     expect(alarm.started, contains(SystemState.alert));
 
     api.fail = true;
     await controller.refresh();
-    expect(controller.statusFreshnessLabel, contains('no confirma la situación actual'));
+    expect(controller.statusFreshnessLabel,
+        contains('no confirma la situación actual'));
     controller.dispose();
   });
 
-  test('manual alert freshness uses its own timestamp, not sensor age', () async {
+  test('manual alert freshness uses its own timestamp, not sensor age',
+      () async {
     final api = PollApi()
       ..fail = false
       ..source = 'MANUAL';
     api.state = SystemState.alert;
-    final controller = StatusController(api: api, store: LocalStore(), alarm: FakeAlarm());
+    final controller =
+        StatusController(api: api, store: LocalStore(), alarm: FakeAlarm());
     await controller.loadPersisted();
     await controller.refresh();
     expect(controller.displayState, SystemState.manualAlert);
-    expect(controller.statusFreshnessLabel, contains('Alerta manual registrada hace'));
-    expect(controller.statusFreshnessLabel, isNot(contains('última muestra hace')));
+    expect(controller.statusFreshnessLabel,
+        contains('Alerta manual registrada hace'));
+    expect(controller.statusFreshnessLabel,
+        isNot(contains('última muestra hace')));
     controller.dispose();
   });
 
@@ -103,18 +127,21 @@ void main() {
     final api = PollApi()
       ..fail = false
       ..ageMs = 3000;
-    final controller = StatusController(api: api, store: LocalStore(), alarm: FakeAlarm());
+    final controller =
+        StatusController(api: api, store: LocalStore(), alarm: FakeAlarm());
     await controller.loadPersisted();
     await controller.refresh();
     expect(controller.statusFreshnessLabel, contains('no está vigente'));
-    expect(controller.statusFreshnessLabel, isNot(contains('Muestra del sensor reciente')));
+    expect(controller.statusFreshnessLabel,
+        isNot(contains('Muestra del sensor reciente')));
     controller.dispose();
   });
 
   test('FCM self-test messages never activate the real alarm', () async {
     final api = PollApi();
     final alarm = FakeAlarm();
-    final controller = StatusController(api: api, store: LocalStore(), alarm: alarm);
+    final controller =
+        StatusController(api: api, store: LocalStore(), alarm: alarm);
     await controller.loadPersisted();
     controller.applyPushUpdate(PushUpdate(
       estadoRaw: 'ALERTA',
@@ -126,12 +153,14 @@ void main() {
     controller.dispose();
   });
 
-  test('local alarm self-test runs only while there is no real alert', () async {
+  test('local alarm self-test runs only while there is no real alert',
+      () async {
     final api = PollApi()
       ..fail = false
       ..state = SystemState.normal;
     final alarm = FakeAlarm();
-    final controller = StatusController(api: api, store: LocalStore(), alarm: alarm);
+    final controller =
+        StatusController(api: api, store: LocalStore(), alarm: alarm);
     await controller.loadPersisted();
     await controller.refresh();
     await controller.runLocalAlarmTest();
@@ -147,7 +176,8 @@ void main() {
   test('duplicate foreground push does not restart the alarm', () async {
     final api = PollApi()..fail = false;
     final alarm = FakeAlarm();
-    final controller = StatusController(api: api, store: LocalStore(), alarm: alarm);
+    final controller =
+        StatusController(api: api, store: LocalStore(), alarm: alarm);
     await controller.loadPersisted();
     await controller.refresh();
 
@@ -169,10 +199,12 @@ void main() {
     controller.dispose();
   });
 
-  test('normal push stops the active alarm and stale push is ignored', () async {
+  test('normal push stops the active alarm and stale push is ignored',
+      () async {
     final api = PollApi()..fail = false;
     final alarm = FakeAlarm();
-    final controller = StatusController(api: api, store: LocalStore(), alarm: alarm);
+    final controller =
+        StatusController(api: api, store: LocalStore(), alarm: alarm);
     await controller.loadPersisted();
     await controller.refresh();
 
@@ -209,10 +241,12 @@ void main() {
     controller.dispose();
   });
 
-  test('foreground WebSocket state updates the UI without replacing polling', () async {
+  test('foreground WebSocket state updates the UI without replacing polling',
+      () async {
     final api = PollApi()..fail = false;
     final alarm = FakeAlarm();
-    final controller = StatusController(api: api, store: LocalStore(), alarm: alarm);
+    final controller =
+        StatusController(api: api, store: LocalStore(), alarm: alarm);
     await controller.loadPersisted();
     controller.applyLiveUpdate(LiveUpdate(
       estadoRaw: 'ALERTA',
@@ -222,5 +256,91 @@ void main() {
     expect(controller.online, isTrue);
     expect(alarm.started, contains(SystemState.alert));
     controller.dispose();
+  });
+
+  test('a real alert push schedules exactly one reinforcement', () async {
+    final api = PollApi();
+    final reinforcement = FakeReinforcement();
+    final controller = StatusController(
+      api: api,
+      store: LocalStore(),
+      alarm: FakeAlarm(),
+      reinforcement: reinforcement,
+    );
+    await controller.loadPersisted();
+    final update = PushUpdate(
+      estadoRaw: 'ALERTA',
+      eventId: 'alert-1',
+      sequence: 1,
+      sentAt: DateTime.now().toUtc(),
+    );
+
+    controller.applyPushUpdate(update);
+    await pump();
+    controller.applyPushUpdate(update);
+    await pump();
+
+    expect(reinforcement.scheduled, ['alert-1']);
+  });
+
+  test('tests and NORMAL transitions never schedule a reinforcement', () async {
+    final api = PollApi();
+    final reinforcement = FakeReinforcement();
+    final controller = StatusController(
+      api: api,
+      store: LocalStore(),
+      alarm: FakeAlarm(),
+      reinforcement: reinforcement,
+    );
+    await controller.loadPersisted();
+
+    controller.applyPushUpdate(PushUpdate(
+      estadoRaw: 'ALERTA',
+      testId: 'a' * 64,
+    ));
+    await pump();
+    expect(reinforcement.scheduled, isEmpty);
+
+    final cancelsBefore = reinforcement.cancels;
+    api.fail = false;
+    api.state = SystemState.normal;
+    controller.applyPushUpdate(PushUpdate(
+      estadoRaw: 'NORMAL',
+      eventId: 'normal-1',
+      sequence: 2,
+      sentAt: DateTime.now().toUtc(),
+    ));
+    await pump();
+    expect(reinforcement.scheduled, isEmpty);
+    expect(reinforcement.cancels, greaterThan(cancelsBefore));
+  });
+
+  test('returning to NORMAL by polling cancels the pending reinforcement',
+      () async {
+    final api = PollApi();
+    final reinforcement = FakeReinforcement();
+    final controller = StatusController(
+      api: api,
+      store: LocalStore(),
+      alarm: FakeAlarm(),
+      reinforcement: reinforcement,
+    );
+    await controller.loadPersisted();
+    controller.applyPushUpdate(PushUpdate(
+      estadoRaw: 'ALERTA',
+      eventId: 'alert-1',
+      sequence: 1,
+      sentAt: DateTime.now().toUtc(),
+    ));
+    await pump();
+    expect(reinforcement.scheduled, ['alert-1']);
+
+    final cancelsBefore = reinforcement.cancels;
+    api.fail = false;
+    api.state = SystemState.normal;
+    await controller.refresh();
+    await pump();
+
+    expect(reinforcement.cancels, greaterThan(cancelsBefore));
   });
 }

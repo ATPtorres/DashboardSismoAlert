@@ -13,4 +13,13 @@ class BackupAccess {
         'openBackupPanel',
         {'url': AppConfig.backupPanelUrl},
       );
+
+  /// Indica si el teléfono está conectado a la red del SoftAp del receptor
+  /// (subred 192.168.4.0/24). No distingue el SSID, así que no requiere permiso
+  /// de ubicación.
+  Future<bool> isBackupNetworkConnected() async {
+    final connected =
+        await _channel.invokeMethod<bool>('isBackupNetworkConnected');
+    return connected ?? false;
+  }
 }

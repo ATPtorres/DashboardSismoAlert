@@ -128,9 +128,12 @@ El backend exige que el `Host` coincida con `APP_ORIGIN`. Si `APP_ORIGIN` es `ht
    'APP_ORIGIN_ALT' => 'https://<subdominio>.ngrok-free.dev',
    ```
    No cambies `APP_ORIGIN` a ngrok: el colector por loopback dejaría de poder ingerir y el dashboard local fallaría.
-3. Compila/instala el APK apuntando al túnel:
+3. Compila/instala el APK. El valor por defecto ya apunta a
+   `https://stubble-earflap-upside.ngrok-free.dev/DashboardSismoAlert` y, en
+   dominios ngrok, usa solo sondeo (el WebSocket interno no se publica). Si el
+   dominio del túnel cambia, fíjalo al compilar:
    ```powershell
-   flutter build apk --release --dart-define=API_BASE_URL=https://<dominio>/DashboardSismoAlert --dart-define=WS_ENABLED=false
+   flutter build apk --release --dart-define=API_BASE_URL=https://<dominio>/DashboardSismoAlert
    ```
 4. Usa el dashboard en `http://localhost/DashboardSismoAlert/` (proyector) y la app por el dominio ngrok. La app solo consulta estado y registra su token; el login de administrador se recomienda hacerlo en local.
 

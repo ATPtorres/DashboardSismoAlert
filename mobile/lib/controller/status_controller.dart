@@ -9,6 +9,7 @@ import '../models/push_update.dart';
 import '../models/stored_status.dart';
 import '../models/system_state.dart';
 import '../services/alarm_service.dart';
+import '../services/alert_reinforcement.dart';
 import '../services/api_client.dart';
 import '../services/live_status_client.dart';
 import '../services/local_store.dart';
@@ -24,14 +25,17 @@ class StatusController extends ChangeNotifier {
     required LocalStore store,
     required AlarmRunner alarm,
     LiveStatusClient? live,
+    ReinforcementScheduler? reinforcement,
   })  : _api = api,
         _store = store,
         _alarm = alarm,
-        _live = live;
+        _live = live,
+        _reinforcement = reinforcement;
 
   final ApiClient _api;
   final LocalStore _store;
   final AlarmRunner _alarm;
+  final ReinforcementScheduler? _reinforcement;
   LiveStatusClient? _live;
   PushCoordinator? _push;
 
@@ -68,7 +72,8 @@ class StatusController extends ChangeNotifier {
 
   // --- Consultas de solo lectura -------------------------------------------
 
-  SystemState get displayState => _serverState ?? _storedStatus.state ?? SystemState.noLink;
+  SystemState get displayState =>
+      _serverState ?? _storedStatus.state ?? SystemState.noLink;
   bool get online => _online;
   DateTime? get lastUpdate => _lastUpdate;
   DateTime? get sensorReceivedAt => _sensorReceivedAt;
@@ -84,9 +89,11 @@ class StatusController extends ChangeNotifier {
             .clamp(0, 1 << 31)
             .toInt();
   }
+
   String get statusFreshnessLabel {
     if (!_online) {
-      if (_lastUpdate == null) return 'Sin conexión; no hay estado reciente guardado.';
+      if (_lastUpdate == null)
+        return 'Sin conexión; no hay estado reciente guardado.';
       return 'Sin conexión al servidor. Último estado consultado hace '
           '${_formatAge(DateTime.now().difference(_lastUpdate!))}; no confirma la situación actual.';
     }
@@ -111,6 +118,7 @@ class StatusController extends ChangeNotifier {
     }
     return 'Servidor accesible; vigencia de la muestra no informada.';
   }
+
   DateTime? get lastAttempt => _lastAttempt;
   String get baseUrl => _baseUrl;
   SystemState? get lastAlertState => _lastAlertState;
@@ -138,7 +146,9 @@ class StatusController extends ChangeNotifier {
 
   Future<void> loadPersisted() async {
     final savedUrl = await _store.loadServerUrl();
-    final url = (savedUrl != null && savedUrl.trim().isNotEmpty) ? savedUrl : _api.defaultBaseUrl;
+    final url = (savedUrl != null && savedUrl.trim().isNotEmpty)
+        ? savedUrl
+        : _api.defaultBaseUrl;
     _api.configureBaseUrl(url);
     _baseUrl = _api.baseUrl;
 
@@ -147,12 +157,16 @@ class StatusController extends ChangeNotifier {
     _lastUpdate = stored.lastUpdate;
     _lastAlertState = stored.lastAlertState;
     _lastAlertTime = stored.lastAlertTime;
+    // No se cancela aquí un refuerzo pendiente: el estado guardado puede ser
+    // anterior a una alerta recibida con la app cerrada. El primer sondeo
+    // autoritativo lo conserva o lo cancela según el estado real.
     final lastEvent = await _store.loadLastPushEventId();
     final lastSequence = await _store.loadLastPushSequence();
     final background = await _store.loadBackgroundPush();
     final backgroundEvent = background?['eventId'];
     _pushGate = PushEventGate(
-      lastEventId: lastEvent ?? (backgroundEvent is String ? backgroundEvent : null),
+      lastEventId:
+          lastEvent ?? (backgroundEvent is String ? backgroundEvent : null),
       lastSequence: lastSequence,
     );
     final testRequest = await _store.loadPushTestRequest();
@@ -177,7 +191,8 @@ class StatusController extends ChangeNotifier {
     unawaited(refresh());
     if (_foreground) _startLive();
     unawaited(_push?.start());
-    _timer = Timer.periodic(AppConfig.pollInterval, (_) => unawaited(refresh()));
+    _timer =
+        Timer.periodic(AppConfig.pollInterval, (_) => unawaited(refresh()));
   }
 
   Future<void> refresh() async {
@@ -187,9 +202,10 @@ class StatusController extends ChangeNotifier {
     try {
       final snapshot = await _api.fetchStatusSnapshot();
       if (_disposed) return;
-      final state = snapshot.source == 'MANUAL' && snapshot.state == SystemState.alert
-          ? SystemState.manualAlert
-          : snapshot.state;
+      final state =
+          snapshot.source == 'MANUAL' && snapshot.state == SystemState.alert
+              ? SystemState.manualAlert
+              : snapshot.state;
       _serverState = state;
       _online = true;
       _statusSource = snapshot.source;
@@ -227,7 +243,7 @@ class StatusController extends ChangeNotifier {
     _serverState = state;
     _online = true;
     _statusSource = 'PUSH';
-    _applyAlarm(state, fresh: true);
+    _applyAlarm(state, fresh: true, pushEventId: update.eventId);
     unawaited(_persistState(state, DateTime.now()));
     unawaited(_store.savePushCursor(update.eventId, update.sequence));
     _notify();
@@ -330,6 +346,7 @@ class StatusController extends ChangeNotifier {
     _baseUrl = _api.baseUrl;
     _pushGate = PushEventGate();
     _liveGate.reset();
+    unawaited(_reinforcement?.cancel());
     _serverState = null;
     _statusSource = null;
     _sensorReceivedAt = null;
@@ -354,7 +371,8 @@ class StatusController extends ChangeNotifier {
 
   Future<String> requestPushTest() async {
     if (!pushEnabled || !pushRegistered) {
-      throw StateError('Activa y registra las notificaciones antes de probar FCM.');
+      throw StateError(
+          'Activa y registra las notificaciones antes de probar FCM.');
     }
     final installationId = await _store.loadOrCreateInstallationId();
     final testId = await _api.requestPushTest(installationId: installationId);
@@ -375,7 +393,8 @@ class StatusController extends ChangeNotifier {
 
   Future<void> runLocalAlarmTest() async {
     if (_activeAlarmState != null || _alarm.isRunning) {
-      throw StateError('No se puede probar el teléfono durante una alerta activa.');
+      throw StateError(
+          'No se puede probar el teléfono durante una alerta activa.');
     }
     await _alarm.runSelfTest();
   }
@@ -400,7 +419,11 @@ class StatusController extends ChangeNotifier {
 
   void notifyExternalChange() => _notify();
 
-  void _applyAlarm(SystemState? state, {required bool fresh}) {
+  void _applyAlarm(
+    SystemState? state, {
+    required bool fresh,
+    String? pushEventId,
+  }) {
     // Sin datos nuevos (sin conexión) se conserva la alarma vigente: no se
     // silencia una alerta real por un corte de red.
     if (!fresh || state == null) return;
@@ -410,11 +433,21 @@ class StatusController extends ChangeNotifier {
         _alarmSilenced = false;
         unawaited(_alarm.start(state));
         unawaited(_recordAlertHistory(state));
+        // Solo el push real programa el refuerzo. El sondeo confirma el
+        // estado, pero no debe reiniciar ni duplicar la cuenta atrás.
+        if (pushEventId != null) {
+          unawaited(_reinforcement?.schedule(eventId: pushEventId));
+        }
       }
-    } else if (_activeAlarmState != null) {
-      _activeAlarmState = null;
-      _alarmSilenced = false;
-      unawaited(_alarm.stop());
+    } else {
+      // Cualquier confirmación de estado no-alerta (push, sondeo o
+      // WebSocket) cancela el refuerzo pendiente.
+      unawaited(_reinforcement?.cancel());
+      if (_activeAlarmState != null) {
+        _activeAlarmState = null;
+        _alarmSilenced = false;
+        unawaited(_alarm.stop());
+      }
     }
   }
 

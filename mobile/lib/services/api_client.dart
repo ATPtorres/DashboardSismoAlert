@@ -60,9 +60,15 @@ class ApiClient {
       throw ApiException('Sin dirección de servidor configurada.');
     }
     final uri = Uri.parse('$_baseUrl/api/public/status');
-    final response = await _client
-        .get(uri, headers: const {'Accept': 'application/json'})
-        .timeout(AppConfig.requestTimeout);
+    final response = await _client.get(
+      uri,
+      headers: const {
+        'Accept': 'application/json',
+        // Evita la página de advertencia del navegador en túneles ngrok
+        // gratuitos; los servidores que no son ngrok la ignoran.
+        'ngrok-skip-browser-warning': 'true',
+      },
+    ).timeout(AppConfig.requestTimeout);
     if (response.statusCode != 200) {
       throw ApiException('El servidor respondió HTTP ${response.statusCode}.');
     }
@@ -111,6 +117,7 @@ class ApiClient {
             'Accept': 'application/json',
             'Content-Type': 'application/json',
             'Origin': origin,
+            'ngrok-skip-browser-warning': 'true',
           },
           body: json.encode({'installationId': installationId}),
         )
@@ -137,6 +144,7 @@ class ApiClient {
             'Accept': 'application/json',
             'Content-Type': 'application/json',
             'Origin': origin,
+            'ngrok-skip-browser-warning': 'true',
           },
           body: json.encode(body),
         )
@@ -155,6 +163,9 @@ class ApiClient {
     }
     final base = Uri.tryParse(_baseUrl);
     if (base == null || base.host.isEmpty) return null;
+    // En ngrok solo se publica la API HTTP. El WebSocket interno (8444) no
+    // está expuesto en el túnel de XAMPP; el sondeo sigue siendo el respaldo.
+    if (_isNgrokHost(base.host)) return null;
     return Uri(
       scheme: base.scheme == 'https' ? 'wss' : 'ws',
       host: base.host,
@@ -163,11 +174,24 @@ class ApiClient {
     );
   }
 
+  static bool _isNgrokHost(String host) {
+    final value = host.toLowerCase();
+    return const <String>[
+      '.ngrok-free.dev',
+      '.ngrok-free.app',
+      '.ngrok-free.host',
+      '.ngrok.app',
+      '.ngrok.io',
+    ].any(value.endsWith);
+  }
+
   http.Client _createClient() {
-    const allowBadCerts = bool.fromEnvironment('ALLOW_BAD_CERTS', defaultValue: false);
+    const allowBadCerts =
+        bool.fromEnvironment('ALLOW_BAD_CERTS', defaultValue: false);
     if (allowBadCerts && kDebugMode) {
       final httpClient = HttpClient()
-        ..badCertificateCallback = (X509Certificate cert, String host, int port) => true;
+        ..badCertificateCallback =
+            (X509Certificate cert, String host, int port) => true;
       return IOClient(httpClient);
     }
     return http.Client();

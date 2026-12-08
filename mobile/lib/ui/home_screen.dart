@@ -1,13 +1,18 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../config.dart';
 import '../controller/status_controller.dart';
+import '../models/notification_details.dart';
 import '../services/accessibility_settings.dart';
 import '../services/backup_access.dart';
+import '../services/notification_tap_center.dart';
 import '../theme.dart';
 import 'alarm_overlay.dart';
 import 'evacuation_view.dart';
+import 'format.dart';
 import 'info_view.dart';
 import 'notifications_view.dart';
 import 'status_view.dart';
@@ -37,8 +42,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     widget.controller.addListener(_handleConnectionChange);
-    WidgetsBinding.instance
-        .addPostFrameCallback((_) => _maybeShowOfflineDialog());
+    NotificationTapCenter.instance.addListener(_handleNotificationTap);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _maybeShowOfflineDialog();
+      _handleNotificationTap();
+    });
   }
 
   @override
@@ -54,6 +62,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void dispose() {
     widget.controller.removeListener(_handleConnectionChange);
+    NotificationTapCenter.instance.removeListener(_handleNotificationTap);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -85,44 +94,189 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _offlineDialogShownForOutage = false;
         return;
       }
-      showDialog<void>(
-        context: context,
-        builder: (dialogContext) {
-          _offlineDialogContext = dialogContext;
-          return AlertDialog(
-            icon: const Icon(Icons.wifi_off, color: kOrange, size: 32),
-            title: const Text('¿Sin internet?'),
-            content: const Text(
-              'Usa el sistema de respaldo Softapp.\n\n'
-              '1. Conéctate al Wi-Fi ${AppConfig.backupWifiSsid} '
-              '(clave: ${AppConfig.backupWifiPassword}).\n'
-              '2. Desactiva los datos móviles y mantén el Wi-Fi encendido. '
-              'Si Android avisa que la red no tiene internet, elige permanecer conectado.\n'
-              '3. Vuelve aquí y abre el panel del receptor.',
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(),
-                child: const Text('Cerrar'),
-              ),
-              OutlinedButton.icon(
-                onPressed: () =>
-                    _runBackupAction(_backupAccess.openWifiSettings),
-                icon: const Icon(Icons.settings, size: 18),
-                label: const Text('Abrir Wi-Fi'),
-              ),
-              FilledButton.icon(
-                onPressed: () => _runBackupAction(_backupAccess.openPanel),
-                icon: const Icon(Icons.open_in_browser, size: 18),
-                label: const Text('Abrir panel'),
-              ),
-            ],
-          );
-        },
-      ).whenComplete(() {
-        _offlineDialogContext = null;
-      });
+      unawaited(_showOfflinePanel());
     });
+  }
+
+  Future<void> _showOfflinePanel() {
+    if (!mounted) return Future<void>.value();
+    return showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        _offlineDialogContext = dialogContext;
+        return AlertDialog(
+          icon: const Icon(Icons.wifi_off, color: kOrange, size: 32),
+          title: const Text('¿Sin internet?'),
+          content: const Text(
+            'Usa el sistema de respaldo Softapp.\n\n'
+            '1. Conéctate al Wi-Fi ${AppConfig.backupWifiSsid} '
+            '(clave: ${AppConfig.backupWifiPassword}).\n'
+            '2. Desactiva los datos móviles y mantén el Wi-Fi encendido. '
+            'Si Android avisa que la red no tiene internet, elige permanecer conectado.\n'
+            '3. Vuelve aquí y abre el panel del receptor.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Cerrar'),
+            ),
+            OutlinedButton.icon(
+              onPressed: () => _runBackupAction(_backupAccess.openWifiSettings),
+              icon: const Icon(Icons.settings, size: 18),
+              label: const Text('Abrir Wi-Fi'),
+            ),
+            FilledButton.icon(
+              onPressed: _requestOpenBackupPanel,
+              icon: const Icon(Icons.open_in_browser, size: 18),
+              label: const Text('Abrir panel'),
+            ),
+          ],
+        );
+      },
+    ).whenComplete(() {
+      _offlineDialogContext = null;
+    });
+  }
+
+  /// El icono de la tarjeta sin conexión reabre el panel del SoftAp. Si el
+  /// teléfono está en otra Wi-Fi o solo con datos móviles, se avisa antes.
+  Future<void> _handleBackupPanelRequest() async {
+    if (!await _isOnBackupNetwork()) {
+      await _showSoftApWarning();
+      return;
+    }
+    await _showOfflinePanel();
+  }
+
+  /// Abre el panel del receptor solo si la red actual es la del SoftAp.
+  Future<void> _requestOpenBackupPanel() async {
+    if (!await _isOnBackupNetwork()) {
+      await _showSoftApWarning();
+      return;
+    }
+    await _runBackupAction(_backupAccess.openPanel);
+  }
+
+  Future<bool> _isOnBackupNetwork() async {
+    try {
+      return await _backupAccess.isBackupNetworkConnected();
+    } catch (_) {
+      // Si el canal nativo no está disponible, no se bloquea el panel.
+      return true;
+    }
+  }
+
+  Future<void> _showSoftApWarning() async {
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        icon: const Icon(Icons.wifi_off, color: kOrange, size: 32),
+        title: const Text('Conéctate al SoftAp'),
+        content: const Text(
+          'Para poder acceder al panel tienes que apagar los datos móviles '
+          'y estar conectado al servidor del SoftAp.\n\n'
+          'Wi-Fi: ${AppConfig.backupWifiSsid}\n'
+          'Clave: ${AppConfig.backupWifiPassword}\n\n'
+          'Si Android avisa que la red no tiene internet, elige permanecer conectado.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Cerrar'),
+          ),
+          FilledButton.icon(
+            onPressed: () => _runBackupAction(_backupAccess.openWifiSettings),
+            icon: const Icon(Icons.settings, size: 18),
+            label: const Text('Abrir Wi-Fi'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _handleNotificationTap() {
+    final details = NotificationTapCenter.instance.takePending();
+    if (details == null || !mounted) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(_showNotificationDetails(details));
+    });
+  }
+
+  Future<void> _showNotificationDetails(NotificationDetails details) async {
+    if (!mounted) return;
+    final state = details.state;
+    final rows = <_DetailRow>[
+      if (state != null) _DetailRow('Estado', state.label),
+      if (details.occurredAt != null)
+        _DetailRow('Hora', formatDateTime(details.occurredAt)),
+      _DetailRow('Origen', details.source),
+      if (details.manual) const _DetailRow('Tipo', 'Alerta manual'),
+      if (details.test) const _DetailRow('Tipo', 'Prueba'),
+      if (details.eventId != null && details.eventId!.isNotEmpty)
+        _DetailRow('Evento', details.eventId!),
+      if (details.sequence != null)
+        _DetailRow('Secuencia', details.sequence.toString()),
+    ];
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        icon: Icon(
+          details.test
+              ? Icons.notifications_active_outlined
+              : (state?.triggersAlarm ?? false)
+                  ? Icons.warning_amber_rounded
+                  : Icons.notifications_outlined,
+          color: (state?.triggersAlarm ?? false) ? kRed : kNavy,
+          size: 32,
+        ),
+        title: Text(details.title.isEmpty ? 'Notificación' : details.title),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (details.body.trim().isNotEmpty)
+                Text(
+                  details.body,
+                  style: const TextStyle(height: 1.35),
+                ),
+              if (details.body.trim().isNotEmpty && rows.isNotEmpty)
+                const SizedBox(height: 14),
+              for (final row in rows) ...[
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SizedBox(
+                        width: 84,
+                        child: Text(
+                          row.label,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w700,
+                            color: kNavy,
+                          ),
+                        ),
+                      ),
+                      Expanded(child: Text(row.value)),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Cerrar'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _runBackupAction(Future<void> Function() action) async {
@@ -228,10 +382,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               body: IndexedStack(
                 index: _index,
                 children: [
-                  StatusView(controller: controller),
+                  StatusView(
+                    controller: controller,
+                    onOpenBackupPanel: _handleBackupPanelRequest,
+                  ),
                   const EvacuationView(),
                   NotificationsView(controller: controller),
-                  InfoView(controller: controller, accessibility: widget.accessibility),
+                  InfoView(
+                      controller: controller,
+                      accessibility: widget.accessibility),
                 ],
               ),
               bottomNavigationBar: showAlarm
@@ -294,6 +453,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       },
     );
   }
+}
+
+class _DetailRow {
+  const _DetailRow(this.label, this.value);
+
+  final String label;
+  final String value;
 }
 
 class _ConnectionChip extends StatelessWidget {

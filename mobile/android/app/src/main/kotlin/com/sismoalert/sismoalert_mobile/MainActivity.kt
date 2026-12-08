@@ -3,6 +3,8 @@ package com.sismoalert.sismoalert_mobile
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.VibrationEffect
@@ -49,6 +51,10 @@ class MainActivity : FlutterActivity() {
         ).setMethodCallHandler { call, result ->
             val intent = when (call.method) {
                 "openWifiSettings" -> Intent(Settings.ACTION_WIFI_SETTINGS)
+                "isBackupNetworkConnected" -> {
+                    result.success(isBackupNetworkConnected())
+                    return@setMethodCallHandler
+                }
                 "openBackupPanel" -> {
                     val url = call.argument<String>("url")
                     val uri = url?.let(Uri::parse)
@@ -116,6 +122,30 @@ class MainActivity : FlutterActivity() {
                     )
                 }
             }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun isBackupNetworkConnected(): Boolean {
+        return try {
+            val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return false
+            for (network in manager.allNetworks) {
+                val capabilities = manager.getNetworkCapabilities(network) ?: continue
+                if (!capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue
+                val link = manager.getLinkProperties(network) ?: continue
+                val onBackupSubnet = link.linkAddresses.any { linkAddress ->
+                    val host = linkAddress.address.hostAddress ?: return@any false
+                    host.startsWith("192.168.4.")
+                }
+                val hasBackupGateway = link.routes.any { route ->
+                    route.gateway?.hostAddress == "192.168.4.1"
+                }
+                if (onBackupSubnet || hasBackupGateway) return true
+            }
+            false
+        } catch (_: Exception) {
+            false
         }
     }
 

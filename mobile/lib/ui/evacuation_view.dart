@@ -226,12 +226,12 @@ class _EvacuationViewState extends State<EvacuationView> {
                 ),
               ),
               AspectRatio(
-                aspectRatio: 1,
+                aspectRatio: 1152 / 863,
                 child: InteractiveViewer(
                   maxScale: 6,
                   minScale: 1,
                   child: Image.asset(
-                    'assets/images/evacuation_map.png',
+                    'assets/images/plano_evacuacion_ulat.jpg',
                     fit: BoxFit.contain,
                     errorBuilder: (context, error, stackTrace) => const Center(
                       child: Padding(
@@ -251,7 +251,7 @@ class _EvacuationViewState extends State<EvacuationView> {
         ),
         const SizedBox(height: 10),
         const Text(
-          'Plano de referencia. Puede reemplazarse por el plano real del edificio.',
+          'Plano real de la ULAT. Pellizca o desliza para ampliar y recorrerlo.',
           style: TextStyle(fontSize: 12, height: 1.35, color: kGrayText),
         ),
         const SizedBox(height: 22),

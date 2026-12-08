@@ -4,12 +4,15 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/widgets.dart';
 
+import '../models/push_update.dart';
+import 'alert_reinforcement.dart';
 import 'local_store.dart';
 import 'push_gateway.dart';
 
 const String _apiKey = String.fromEnvironment('FIREBASE_API_KEY');
 const String _appId = String.fromEnvironment('FIREBASE_APP_ID');
-const String _messagingSenderId = String.fromEnvironment('FIREBASE_MESSAGING_SENDER_ID');
+const String _messagingSenderId =
+    String.fromEnvironment('FIREBASE_MESSAGING_SENDER_ID');
 const String _projectId = String.fromEnvironment('FIREBASE_PROJECT_ID');
 const String _storageBucket = String.fromEnvironment('FIREBASE_STORAGE_BUCKET');
 
@@ -38,8 +41,8 @@ Future<void> initializeFirebaseIfConfigured() async {
 }
 
 /// Debe registrarse antes de runApp. El mensaje en segundo plano ya lo muestra
-/// Android con el bloque `notification`; aquí solo se guarda una pista para la
-/// reconciliación al abrir la app.
+/// Android con el bloque `notification`; aquí se guarda una pista para la
+/// reconciliación al abrir la app y se programa el refuerzo crítico.
 @pragma('vm:entry-point')
 Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -51,6 +54,24 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   try {
     await LocalStore().saveBackgroundPush(message.data);
   } catch (_) {}
+  final update = PushUpdate.fromData(
+    message.data,
+    title: message.notification?.title,
+    body: message.notification?.body,
+  );
+  if (update == null || update.testId != null) return;
+  try {
+    final reinforcement = AlertReinforcement();
+    if (update.isAlert) {
+      await reinforcement.schedule(eventId: update.eventId);
+    } else {
+      // El estado volvió a NORMAL (o dejó de ser alerta) antes del refuerzo.
+      await reinforcement.cancel();
+    }
+  } catch (_) {
+    // Un fallo al programar el refuerzo no debe impedir la notificación
+    // inicial que Android ya mostró ni la reconciliación al abrir.
+  }
 }
 
 void configureFirebaseBackgroundHandler() {
@@ -74,7 +95,8 @@ class FirebasePushGateway implements PushGateway {
 
   @override
   Future<PushPermission> requestPermission() async {
-    final settings = await _m.requestPermission(alert: true, badge: true, sound: true);
+    final settings =
+        await _m.requestPermission(alert: true, badge: true, sound: true);
     return switch (settings.authorizationStatus) {
       AuthorizationStatus.authorized => PushPermission.authorized,
       AuthorizationStatus.provisional => PushPermission.authorized,
@@ -90,10 +112,12 @@ class FirebasePushGateway implements PushGateway {
   Stream<String> get onTokenRefresh => _m.onTokenRefresh;
 
   @override
-  Stream<PushMessage> get onForeground => FirebaseMessaging.onMessage.map(_toMessage);
+  Stream<PushMessage> get onForeground =>
+      FirebaseMessaging.onMessage.map(_toMessage);
 
   @override
-  Stream<PushMessage> get onOpened => FirebaseMessaging.onMessageOpenedApp.map(_toMessage);
+  Stream<PushMessage> get onOpened =>
+      FirebaseMessaging.onMessageOpenedApp.map(_toMessage);
 
   @override
   Future<PushMessage?> getInitialMessage() async {

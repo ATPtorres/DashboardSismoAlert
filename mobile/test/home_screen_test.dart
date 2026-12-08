@@ -44,6 +44,7 @@ void main() {
 
   const backupChannel = MethodChannel('com.sismoalert/mobile/backup');
   final calls = <MethodCall>[];
+  bool onBackupNetwork = true;
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
@@ -55,9 +56,11 @@ void main() {
       buildSignature: '',
     );
     calls.clear();
+    onBackupNetwork = true;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(backupChannel, (call) async {
       calls.add(call);
+      if (call.method == 'isBackupNetworkConnected') return onBackupNetwork;
       return null;
     });
   });
@@ -99,9 +102,12 @@ void main() {
     await tester.tap(find.text('Abrir Wi-Fi'));
     await tester.pump();
     await tester.tap(find.text('Abrir panel'));
-    await tester.pump();
-    expect(calls.map((call) => call.method),
-        ['openWifiSettings', 'openBackupPanel']);
+    await tester.pumpAndSettle();
+    expect(calls.map((call) => call.method), [
+      'openWifiSettings',
+      'isBackupNetworkConnected',
+      'openBackupPanel',
+    ]);
     expect(calls.last.arguments, {'url': AppConfig.backupPanelUrl});
 
     await tester.tap(find.text('Cerrar'));
@@ -109,13 +115,66 @@ void main() {
     await controller.refresh();
     await tester.pumpAndSettle();
     expect(find.text('¿Sin internet?'), findsNothing);
+    expect(find.text('Sin conexión con el servidor'), findsOneWidget);
+
+    // El icono de la tarjeta vuelve a abrir las opciones del SoftAp.
+    await tester.tap(find.byIcon(Icons.cloud_off));
+    await tester.pumpAndSettle();
+    expect(find.text('¿Sin internet?'), findsOneWidget);
+
+    await tester.tap(find.text('Cerrar'));
+    await tester.pumpAndSettle();
 
     api.fail = false;
     await controller.refresh();
     await tester.pumpAndSettle();
+    expect(find.text('Sin conexión con el servidor'), findsNothing);
     api.fail = true;
     await controller.refresh();
     await tester.pumpAndSettle();
     expect(find.text('¿Sin internet?'), findsOneWidget);
+  });
+
+  testWidgets(
+      'warns to disable mobile data when opening the panel off the SoftAp',
+      (tester) async {
+    onBackupNetwork = false;
+    final api = OfflineApi();
+    final controller = StatusController(
+      api: api,
+      store: LocalStore(),
+      alarm: NoopAlarm(),
+    );
+    final accessibility = AccessibilitySettings(LocalStore());
+    await accessibility.load();
+    await controller.loadPersisted();
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomeScreen(
+          controller: controller,
+          accessibility: accessibility,
+        ),
+      ),
+    );
+    await controller.refresh();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Cerrar'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byIcon(Icons.cloud_off));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Conéctate al SoftAp'), findsOneWidget);
+    expect(
+      find.textContaining('apagar los datos móviles'),
+      findsOneWidget,
+    );
+    expect(
+      calls.map((call) => call.method),
+      isNot(contains('openBackupPanel')),
+    );
   });
 }

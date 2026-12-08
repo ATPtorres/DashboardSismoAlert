@@ -275,6 +275,14 @@ ingiriendo por loopback y el móvil puede registrar su token por HTTPS. Cambiar
 - **Reintentos viejos:** el payload incluye `transitionAt` (momento de la
   transición) y `sentAt` (momento del envío). La app usa `transitionAt` para
   decidir si el mensaje es viejo.
+- **Refuerzo crítico:** cuando una alerta real (`ALERTA`/`ALERTA_MANUAL`) llega
+  por FCM, la app programa una segunda notificación local 45 s después con un
+  ID distinto (`1002`), el mismo canal de alarma, sonido y vibración. Nunca
+  programa más de un refuerzo por ciclo: las entregas duplicadas del mismo
+  `transitionId` y los sondeos de confirmación no lo repiten. Si antes del
+  refuerzo llega `NORMAL` por FCM, sondeo o WebSocket, se cancela. Si el
+  dispositivo no concede `SCHEDULE_EXACT_ALARM`, se usa una alarma inexacta
+  como respaldo.
 
 Payload de datos (además del bloque `notification`):
 
@@ -292,7 +300,7 @@ Payload de datos (además del bloque `notification`):
 Canales Android:
 
 - `sismoalert_alarm_v1`: importancia máxima, sonido de alarma, vibración,
-  prioridad máxima. Usado por alertas.
+  prioridad máxima. Usado por alertas y por el refuerzo programado.
 - `sismoalert_info_v1`: importancia normal, sin sonido. Usado por el regreso a
   normal y como canal por defecto de FCM.
 
@@ -355,8 +363,9 @@ Notas de despliegue:
 URL en la app:
 
 - Por defecto se deduce de `API_BASE_URL`, cambiando `https` por `wss` y usando
-  `WS_PORT` (8444) y `WS_PATH` (`/ws`).
-- Se puede fijar explícitamente:
+  `WS_PORT` (8444) y `WS_PATH` (`/ws`). Si el host es de ngrok se desactiva la
+  deducción porque el túnel de XAMPP solo publica la API HTTP; en ese caso el
+  sondeo cada 5 s sigue activo. Se puede fijar explícitamente:
 
 ```bash
 --dart-define=WS_URL=wss://sismoalert.midominio.com/ws
@@ -368,8 +377,13 @@ URL en la app:
 ## 6. Android
 
 - `AndroidManifest.xml` declara `INTERNET`, `VIBRATE`, `WAKE_LOCK`,
-  `POST_NOTIFICATIONS` y `USE_FULL_SCREEN_INTENT`, además de los metadatos de
-  canal/icono/color por defecto de FCM.
+  `POST_NOTIFICATIONS`, `USE_FULL_SCREEN_INTENT` y `SCHEDULE_EXACT_ALARM`,
+  además de los metadatos de canal/icono/color por defecto de FCM.
+- La notificación inicial de una alerta usa el ID local `1001` (o la
+  notificación de FCM cuando la app está en segundo plano/terminada). El
+  refuerzo usa el ID `1002`, por lo que Android vuelve a mostrar cabecera,
+  reproducir sonido y vibrar. El usuario puede desactivar el canal de alarma;
+  en ese caso el sistema no fuerza sonido.
 - `google-services.json` no se versiona. El plugin de Gradle solo se aplica si
   el archivo existe.
 - El icono `@drawable/ic_stat_sismo` y el color `@color/brand_navy` se usan en

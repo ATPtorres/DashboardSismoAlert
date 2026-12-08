@@ -6,9 +6,14 @@ import '../theme.dart';
 import 'format.dart';
 
 class StatusView extends StatelessWidget {
-  const StatusView({super.key, required this.controller});
+  const StatusView({
+    super.key,
+    required this.controller,
+    required this.onOpenBackupPanel,
+  });
 
   final StatusController controller;
+  final VoidCallback onOpenBackupPanel;
 
   @override
   Widget build(BuildContext context) {
@@ -21,7 +26,11 @@ class StatusView extends StatelessWidget {
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
         children: [
-          if (!controller.online) _OfflineBanner(lastUpdate: controller.lastUpdate),
+          if (!controller.online)
+            _OfflineBanner(
+              lastUpdate: controller.lastUpdate,
+              onOpenBackupPanel: onOpenBackupPanel,
+            ),
           if (!controller.online) const SizedBox(height: 16),
           _StatusCard(
             state: state,
@@ -108,142 +117,144 @@ class _StatusCard extends StatelessWidget {
       label: 'Estado ${state.label}. ${state.message} $freshnessLabel',
       child: ExcludeSemantics(
         child: AnimatedContainer(
-      duration: const Duration(milliseconds: 350),
-      curve: Curves.easeOut,
-      padding: const EdgeInsets.fromLTRB(22, 20, 22, 20),
-      decoration: BoxDecoration(
-        color: background,
-        borderRadius: BorderRadius.circular(22),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+          duration: const Duration(milliseconds: 350),
+          curve: Curves.easeOut,
+          padding: const EdgeInsets.fromLTRB(22, 20, 22, 20),
+          decoration: BoxDecoration(
+            color: background,
+            borderRadius: BorderRadius.circular(22),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Container(
-                width: 8,
-                height: 8,
-                decoration: BoxDecoration(
-                  color: online ? kYellow : onColor,
-                  shape: BoxShape.circle,
-                ),
+              Row(
+                children: [
+                  Container(
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                      color: online ? kYellow : onColor,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    'ESTADO ACTUAL',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 1.4,
+                      color: secondary,
+                    ),
+                  ),
+                  const Spacer(),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: faint,
+                      borderRadius: BorderRadius.circular(30),
+                    ),
+                    child: Text(
+                      online ? 'EN LÍNEA' : 'SIN CONEXIÓN',
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.8,
+                        color: onColor,
+                      ),
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(width: 8),
-              Text(
-                'ESTADO ACTUAL',
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 1.4,
-                  color: secondary,
-                ),
-              ),
-              const Spacer(),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                decoration: BoxDecoration(
-                  color: faint,
-                  borderRadius: BorderRadius.circular(30),
-                ),
+              const SizedBox(height: 22),
+              Icon(state.icon, size: 52, color: onColor),
+              const SizedBox(height: 14),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
                 child: Text(
-                  online ? 'EN LÍNEA' : 'SIN CONEXIÓN',
+                  state.label,
+                  textAlign: TextAlign.left,
                   style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: 0.8,
+                    fontSize: 42,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: -0.5,
+                    height: 1.02,
                     color: onColor,
                   ),
                 ),
               ),
-            ],
-          ),
-          const SizedBox(height: 22),
-          Icon(state.icon, size: 52, color: onColor),
-          const SizedBox(height: 14),
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.centerLeft,
-            child: Text(
-              state.label,
-              textAlign: TextAlign.left,
-              style: TextStyle(
-                fontSize: 42,
-                fontWeight: FontWeight.w900,
-                letterSpacing: -0.5,
-                height: 1.02,
-                color: onColor,
-              ),
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            state.message,
-            textAlign: TextAlign.left,
-            style: TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.w500,
-              height: 1.35,
-              color: secondary,
-            ),
-          ),
-          const SizedBox(height: 10),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(Icons.info_outline, size: 16, color: secondary),
-              const SizedBox(width: 7),
-              Expanded(
-                child: Text(
-                  freshnessLabel,
-                  style: TextStyle(
-                    fontSize: 13,
-                    height: 1.35,
-                    fontWeight: FontWeight.w700,
-                    color: secondary,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          if (!online) ...[
-            const SizedBox(height: 14),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-              decoration: BoxDecoration(
-                color: onColor == kNavy ? kNavy : kYellow,
-                borderRadius: BorderRadius.circular(30),
-              ),
-              child: Text(
-                'Último estado conocido',
-                style: TextStyle(
-                  color: onColor == kNavy ? kYellow : kNavy,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-          ],
-          const SizedBox(height: 18),
-          Container(height: 1, color: onColor.withOpacity(0.18)),
-          const SizedBox(height: 14),
-          Row(
-            children: [
-              Icon(Icons.schedule, size: 15, color: secondary),
-              const SizedBox(width: 7),
+              const SizedBox(height: 8),
               Text(
-                lastUpdate == null
-                    ? 'Sin datos recibidos aún'
-                    : 'Actualizado ${formatTime(lastUpdate)}',
+                state.message,
+                textAlign: TextAlign.left,
                 style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w500,
+                  height: 1.35,
                   color: secondary,
                 ),
               ),
+              const SizedBox(height: 10),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.info_outline, size: 16, color: secondary),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      freshnessLabel,
+                      style: TextStyle(
+                        fontSize: 13,
+                        height: 1.35,
+                        fontWeight: FontWeight.w700,
+                        color: secondary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (!online) ...[
+                const SizedBox(height: 14),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: onColor == kNavy ? kNavy : kYellow,
+                    borderRadius: BorderRadius.circular(30),
+                  ),
+                  child: Text(
+                    'Último estado conocido',
+                    style: TextStyle(
+                      color: onColor == kNavy ? kYellow : kNavy,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 18),
+              Container(height: 1, color: onColor.withOpacity(0.18)),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Icon(Icons.schedule, size: 15, color: secondary),
+                  const SizedBox(width: 7),
+                  Text(
+                    lastUpdate == null
+                        ? 'Sin datos recibidos aún'
+                        : 'Actualizado ${formatTime(lastUpdate)}',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: secondary,
+                    ),
+                  ),
+                ],
+              ),
             ],
           ),
-        ],
-      ),
         ),
       ),
     );
@@ -251,9 +262,13 @@ class _StatusCard extends StatelessWidget {
 }
 
 class _OfflineBanner extends StatelessWidget {
-  const _OfflineBanner({required this.lastUpdate});
+  const _OfflineBanner({
+    required this.lastUpdate,
+    required this.onOpenBackupPanel,
+  });
 
   final DateTime? lastUpdate;
+  final VoidCallback onOpenBackupPanel;
 
   @override
   Widget build(BuildContext context) {
@@ -267,7 +282,23 @@ class _OfflineBanner extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Icon(Icons.cloud_off, color: kNavy, size: 26),
+          Semantics(
+            button: true,
+            label: 'Abrir opciones del SoftAp',
+            child: Material(
+              color: kNavy.withOpacity(0.10),
+              borderRadius: BorderRadius.circular(12),
+              child: InkWell(
+                onTap: onOpenBackupPanel,
+                borderRadius: BorderRadius.circular(12),
+                child: const SizedBox(
+                  width: 42,
+                  height: 42,
+                  child: Icon(Icons.cloud_off, color: kNavy, size: 24),
+                ),
+              ),
+            ),
+          ),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
@@ -439,7 +470,8 @@ class _ConnectionTile extends StatelessWidget {
           const SizedBox(height: 14),
           const Divider(height: 1),
           const SizedBox(height: 14),
-          _Row(label: 'Última actualización', value: formatDateTime(lastUpdate)),
+          _Row(
+              label: 'Última actualización', value: formatDateTime(lastUpdate)),
         ],
       ),
     );
