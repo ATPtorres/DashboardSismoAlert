@@ -145,3 +145,11 @@ body.unauthenticated #account-title{margin-bottom:6px}
   50%{opacity:1;box-shadow:0 0 0 2px rgba(255,255,255,.36),0 0 26px 8px rgba(220,38,38,.68)}
 }
 @media(prefers-reduced-motion:reduce){.map-danger-zone{animation:none;opacity:.95}}
+
+/* Mapa visible de Google Maps (Dashboard Web). */
+.map-frame{position:absolute;inset:0;width:100%;height:100%;border:0;background:#e8eef5;pointer-events:none;z-index:0}
+.map-wrap canvas{position:relative;z-index:1}
+.map-wrap.google-map canvas{pointer-events:none}
+.map-message.google{bottom:auto;top:9px;left:9px;right:auto;max-width:calc(100% - 78px);text-align:left;background:#fffffff0}
+.map-open-link{display:inline-flex;align-items:center;gap:5px;margin-top:10px;font-size:9px;font-weight:700;color:var(--blue);text-decoration:none}
+.map-open-link:hover{text-decoration:underline}
